@@ -14,6 +14,7 @@ enum InputEngine {
 
     static func click(windowId: Int?, x: Double, y: Double, button: String = "left", count: Int = 1, key: String? = nil) throws {
         try Permissions.requireAccessibility()
+        try AbortState.shared.check()
         if let wid = windowId {
             _ = try WindowManager.activateWindow(windowId: wid)
             usleep(60_000)
@@ -66,6 +67,7 @@ enum InputEngine {
 
     static func drag(windowId: Int?, fromX: Double, fromY: Double, toX: Double, toY: Double, steps: Int = 12) throws {
         try Permissions.requireAccessibility()
+        try AbortState.shared.check()
         if let wid = windowId {
             _ = try WindowManager.activateWindow(windowId: wid)
             usleep(60_000)
@@ -85,6 +87,12 @@ enum InputEngine {
 
         let totalSteps = max(2, min(steps, 60))
         for step in 1...totalSteps {
+            if AbortState.shared.isAborted() {
+                if let cancelUp = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left) {
+                    cancelUp.post(tap: .cghidEventTap)
+                }
+                throw BridgeError(code: "USER_ABORTED", message: "Cancelled via Escape key.")
+            }
             let t = Double(step) / Double(totalSteps)
             let p = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
             if let dragEv = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left) {
@@ -125,6 +133,7 @@ enum InputEngine {
 
     static func typeText(windowId: Int?, text: String) throws {
         try Permissions.requireAccessibility()
+        try AbortState.shared.check()
         if let wid = windowId {
             _ = try WindowManager.activateWindow(windowId: wid)
             usleep(60_000)
@@ -133,6 +142,7 @@ enum InputEngine {
         let chunkSize = 16
         var idx = 0
         while idx < utf16.count {
+            try AbortState.shared.check()
             let end = min(idx + chunkSize, utf16.count)
             var slice = Array(utf16[idx..<end])
             guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
@@ -150,6 +160,7 @@ enum InputEngine {
 
     static func pressKey(windowId: Int?, chord: String) throws {
         try Permissions.requireAccessibility()
+        try AbortState.shared.check()
         if let wid = windowId {
             _ = try WindowManager.activateWindow(windowId: wid)
             usleep(60_000)

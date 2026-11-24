@@ -14,6 +14,12 @@ if [[ ! -x "$BIN_PATH" ]]; then
   exit 1
 fi
 
-cp "$BIN_PATH" "$OUT_DIR/agy-macos-bridge"
-chmod 755 "$OUT_DIR/agy-macos-bridge"
+# Atomic replacement guarantees a fresh inode so macOS arm64 code-signing cache never kills with SIGKILL (-9).
+TMP_BIN="$(mktemp "$OUT_DIR/.agy-macos-bridge.XXXXXX")"
+cp "$BIN_PATH" "$TMP_BIN"
+chmod 755 "$TMP_BIN"
+codesign --force --sign - "$TMP_BIN"
+mv -f "$TMP_BIN" "$OUT_DIR/agy-macos-bridge"
 echo "Built $OUT_DIR/agy-macos-bridge"
+
+bash "$ROOT_DIR/scripts/build-app-bundle.sh"

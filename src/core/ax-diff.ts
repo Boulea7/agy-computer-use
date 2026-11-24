@@ -275,6 +275,8 @@ interface PreviousSnapshot {
   snapshotId: string;
   lines: string[];
   lineSet: Set<string>;
+  keyToRef: Map<string, string>;
+  nextRefNum: number;
 }
 
 export class AXDiffStore {
@@ -289,20 +291,58 @@ export class AXDiffStore {
     query?: string;
   }): FormattedAXTree {
     const prunedRoot = pruneAXTree(options.root, 0)[0] ?? options.root;
-    const effectiveRoot = options.query?.trim()
-      ? filterTreeByQuery(prunedRoot, options.query.trim().toLowerCase()) ?? {
+    const isQuery = Boolean(options.query?.trim());
+    const effectiveRoot = isQuery
+      ? filterTreeByQuery(prunedRoot, options.query!.trim().toLowerCase()) ?? {
           ...prunedRoot,
           children: [],
         }
       : prunedRoot;
 
+    const prev = this.history.get(options.targetKey);
+    const canRecycleRefs = Boolean(prev && !options.disableDiff && !isQuery && prev.nextRefNum <= 5000);
+
     const refs = new Map<string, RefTarget>();
     const lines: string[] = [];
-    let counter = 0;
+    const nextKeyToRef = new Map<string, string>();
+    const usedRefs = new Set<string>();
+    const domOccurrences = new Map<string, number>();
+    let nextRefNum = canRecycleRefs && prev ? prev.nextRefNum : 1;
+    let totalNodes = 0;
 
-    const walk = (node: NormalizedAXNode, depth: number) => {
-      counter += 1;
-      const ref = `e${counter}`;
+    const allocateRef = (nodeKey: string): string => {
+      if (canRecycleRefs && prev) {
+        const existing = prev.keyToRef.get(nodeKey);
+        if (existing && !usedRefs.has(existing)) {
+          usedRefs.add(existing);
+          return existing;
+        }
+      }
+      while (usedRefs.has(`e${nextRefNum}`)) {
+        nextRefNum += 1;
+      }
+      const allocated = `e${nextRefNum}`;
+      nextRefNum += 1;
+      usedRefs.add(allocated);
+      return allocated;
+    };
+
+    const walk = (node: NormalizedAXNode, depth: number, parentKey: string) => {
+      totalNodes += 1;
+      let baseKey: string;
+      if (node.backendDOMNodeId !== undefined) {
+        baseKey = `dom:${node.backendDOMNodeId}:${node.role}`;
+      } else {
+        const labelPart = node.identifier ?? node.name ?? "";
+        baseKey = `${parentKey}/${node.role}:${labelPart}`;
+      }
+      const occ = (domOccurrences.get(baseKey) ?? 0) + 1;
+      domOccurrences.set(baseKey, occ);
+      const nodeKey = `${baseKey}#${occ}`;
+
+      const ref = allocateRef(nodeKey);
+      nextKeyToRef.set(nodeKey, ref);
+
       refs.set(ref, {
         ref,
         role: node.role,
@@ -314,20 +354,23 @@ export class AXDiffStore {
       });
       lines.push(formatNodeLine(ref, node, depth));
       for (const child of node.children) {
-        walk(child, depth + 1);
+        walk(child, depth + 1, nodeKey);
       }
     };
 
-    walk(effectiveRoot, 0);
+    walk(effectiveRoot, 0, "root");
 
-    const prev = this.history.get(options.targetKey);
-    const shouldDiff = Boolean(prev && !options.disableDiff && !options.query?.trim());
+    const shouldDiff = Boolean(prev && !options.disableDiff && !isQuery);
 
-    this.history.set(options.targetKey, {
-      snapshotId: options.snapshotId,
-      lines,
-      lineSet: new Set(lines),
-    });
+    if (!isQuery) {
+      this.history.set(options.targetKey, {
+        snapshotId: options.snapshotId,
+        lines,
+        lineSet: new Set(lines),
+        keyToRef: nextKeyToRef,
+        nextRefNum,
+      });
+    }
 
     if (shouldDiff && prev) {
       if (lines.length === prev.lines.length && lines.every((l, i) => l === prev.lines[i])) {
@@ -335,7 +378,7 @@ export class AXDiffStore {
           snapshotId: options.snapshotId,
           text: `${options.header}\n(no AX changes since ${prev.snapshotId}; previous refs remain valid)`,
           isDiff: true,
-          totalNodes: counter,
+          totalNodes,
           refs,
           lines,
         };
@@ -347,7 +390,7 @@ export class AXDiffStore {
           snapshotId: options.snapshotId,
           text: `${options.header} [diff vs ${prev.snapshotId}]\n${deltaLines.join("\n")}`,
           isDiff: true,
-          totalNodes: counter,
+          totalNodes,
           refs,
           lines,
         };
@@ -358,7 +401,7 @@ export class AXDiffStore {
       snapshotId: options.snapshotId,
       text: `${options.header}\n${lines.join("\n")}`,
       isDiff: false,
-      totalNodes: counter,
+      totalNodes,
       refs,
       lines,
     };

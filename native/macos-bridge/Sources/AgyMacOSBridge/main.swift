@@ -1,27 +1,47 @@
+import AppKit
 import Foundation
+
+private final class StdoutWriter: @unchecked Sendable {
+    static let shared = StdoutWriter()
+    private let lock = NSLock()
+
+    func writeLine(_ text: String) {
+        lock.lock()
+        print(text)
+        fflush(stdout)
+        lock.unlock()
+    }
+}
 
 @main
 struct AgyMacOSBridgeCLI {
-    static func main() async {
+    static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         let cmd = args.first ?? "status"
 
         if cmd == "serve" {
-            await runServeLoop()
+            runServeWithMainRunLoop()
             return
         }
 
-        do {
-            let result = try await dispatchCLI(cmd: cmd, args: Array(args.dropFirst()))
-            try printJSON(result)
-        } catch let err as BridgeError {
-            try? printJSON(["error": err])
-            exit(1)
-        } catch {
-            let wrapped = BridgeError(code: "INTERNAL_ERROR", message: error.localizedDescription)
-            try? printJSON(["error": wrapped])
-            exit(1)
+        let sem = DispatchSemaphore(value: 0)
+        var exitCode: Int32 = 0
+        Task.detached(priority: .userInitiated) {
+            do {
+                let result = try await dispatchCLI(cmd: cmd, args: Array(args.dropFirst()))
+                try printJSON(result)
+            } catch let err as BridgeError {
+                try? printJSON(["error": err])
+                exitCode = 1
+            } catch {
+                let wrapped = BridgeError(code: "INTERNAL_ERROR", message: error.localizedDescription)
+                try? printJSON(["error": wrapped])
+                exitCode = 1
+            }
+            sem.signal()
         }
+        sem.wait()
+        exit(exitCode)
     }
 
     private static func dispatchCLI(cmd: String, args: [String]) async throws -> Any {
@@ -57,47 +77,67 @@ struct AgyMacOSBridgeCLI {
         }
     }
 
-    private static func runServeLoop() async {
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
+    private static func runServeWithMainRunLoop() {
+        let reader = Thread {
+            let encoder = JSONEncoder()
+            let decoder = JSONDecoder()
 
-        while let line = readLine(strippingNewline: true) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
+            while let line = readLine(strippingNewline: true) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { continue }
 
-            var reqId: String?
-            do {
-                guard let data = trimmed.data(using: .utf8) else {
-                    throw BridgeError(code: "INVALID_UTF8", message: "Request was not valid UTF-8.")
+                guard let data = trimmed.data(using: .utf8),
+                      let req = try? decoder.decode(JSONRPCRequest.self, from: data) else {
+                    let resp = JSONRPCResponse(
+                        id: nil,
+                        ok: false,
+                        result: nil,
+                        error: BridgeError(code: "INVALID_JSON", message: "Malformed JSON-RPC request.")
+                    )
+                    if let out = try? encoder.encode(resp), let str = String(data: out, encoding: .utf8) {
+                        StdoutWriter.shared.writeLine(str)
+                    }
+                    continue
                 }
-                let req = try decoder.decode(JSONRPCRequest.self, from: data)
-                reqId = req.id
-                let result = try await handleRPC(method: req.method, params: req.params ?? [:])
-                let resp = JSONRPCResponse(id: reqId, ok: true, result: AnyCodable(result), error: nil)
-                let out = try encoder.encode(resp)
-                if let str = String(data: out, encoding: .utf8) {
-                    print(str)
-                    fflush(stdout)
-                }
-            } catch let err as BridgeError {
-                let resp = JSONRPCResponse(id: reqId, ok: false, result: nil, error: err)
-                if let out = try? encoder.encode(resp), let str = String(data: out, encoding: .utf8) {
-                    print(str)
-                    fflush(stdout)
-                }
-            } catch {
-                let resp = JSONRPCResponse(
-                    id: reqId,
-                    ok: false,
-                    result: nil,
-                    error: BridgeError(code: "RPC_ERROR", message: error.localizedDescription)
-                )
-                if let out = try? encoder.encode(resp), let str = String(data: out, encoding: .utf8) {
-                    print(str)
-                    fflush(stdout)
+
+                let reqId = req.id
+                let method = req.method
+                let params = req.params ?? [:]
+
+                Task {
+                    do {
+                        let result = try await handleRPC(method: method, params: params)
+                        let resp = JSONRPCResponse(id: reqId, ok: true, result: AnyCodable(result), error: nil)
+                        let out = try encoder.encode(resp)
+                        if let str = String(data: out, encoding: .utf8) {
+                            StdoutWriter.shared.writeLine(str)
+                        }
+                    } catch let err as BridgeError {
+                        let resp = JSONRPCResponse(id: reqId, ok: false, result: nil, error: err)
+                        if let out = try? encoder.encode(resp), let str = String(data: out, encoding: .utf8) {
+                            StdoutWriter.shared.writeLine(str)
+                        }
+                    } catch {
+                        let resp = JSONRPCResponse(
+                            id: reqId,
+                            ok: false,
+                            result: nil,
+                            error: BridgeError(code: "RPC_ERROR", message: error.localizedDescription)
+                        )
+                        if let out = try? encoder.encode(resp), let str = String(data: out, encoding: .utf8) {
+                            StdoutWriter.shared.writeLine(str)
+                        }
+                    }
                 }
             }
+            // Exit cleanly once stdin reaches EOF.
+            exit(0)
         }
+        reader.name = "agy-cua-stdin-reader"
+        reader.start()
+
+        // Pump the main RunLoop so AppKit floating HUD and global key monitors operate without blocking stdin.
+        RunLoop.main.run()
     }
 
     private static func handleRPC(method: String, params: [String: AnyCodable]) async throws -> Any {
@@ -131,6 +171,7 @@ struct AgyMacOSBridgeCLI {
             let maxNodes = params.int("maxNodes") ?? 600
             return try AXSnapshotStore.shared.snapshot(windowId: wid, maxDepth: maxDepth, maxNodes: maxNodes)
         case "ax_click":
+            try AbortState.shared.check()
             guard let snapshotId = params.string("snapshotId"),
                   let wid = params.int("windowId"),
                   let nativeId = params.string("nativeId") else {
@@ -148,6 +189,7 @@ struct AgyMacOSBridgeCLI {
                 key: key
             )
         case "ax_set_value":
+            try AbortState.shared.check()
             guard let snapshotId = params.string("snapshotId"),
                   let wid = params.int("windowId"),
                   let nativeId = params.string("nativeId"),
@@ -156,6 +198,7 @@ struct AgyMacOSBridgeCLI {
             }
             return try AXSnapshotStore.shared.setValue(snapshotId: snapshotId, windowId: wid, nativeId: nativeId, value: value)
         case "ax_action":
+            try AbortState.shared.check()
             guard let snapshotId = params.string("snapshotId"),
                   let wid = params.int("windowId"),
                   let nativeId = params.string("nativeId"),
@@ -257,6 +300,22 @@ struct AgyMacOSBridgeCLI {
             }
             InputEngine.clipboardWrite(text)
             return ["ok": true]
+        case "hud_show":
+            let message = params.string("message") ?? "AGY Computer Use active · Press Esc to stop"
+            await MainActor.run {
+                HUDManager.shared.show(message: message)
+            }
+            return ["ok": true]
+        case "hud_hide":
+            await MainActor.run {
+                HUDManager.shared.hide()
+            }
+            return ["ok": true]
+        case "clear_abort":
+            AbortState.shared.reset()
+            return ["ok": true]
+        case "is_aborted":
+            return ["aborted": AbortState.shared.isAborted()]
         default:
             throw BridgeError(code: "UNKNOWN_METHOD", message: "Unknown RPC method '\(method)'.")
         }

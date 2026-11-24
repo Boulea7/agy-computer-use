@@ -10,7 +10,9 @@ const srcPluginDir = path.join(repoRoot, "antigravity-plugin");
 const destPluginDir = path.join(os.homedir(), ".gemini", "config", "plugins", "agy-computer-use");
 
 const distEntry = path.join(repoRoot, "dist", "index.js");
-const bridgeBin = path.join(repoRoot, "dist", "bin", "agy-macos-bridge");
+const appBin = path.join(repoRoot, "dist", "app", "AGY Computer Use.app", "Contents", "MacOS", "agy-macos-bridge");
+const rawBin = path.join(repoRoot, "dist", "bin", "agy-macos-bridge");
+const bridgeBin = fs.existsSync(appBin) ? appBin : rawBin;
 
 if (!fs.existsSync(distEntry)) {
   console.error(`Missing built MCP entrypoint at ${distEntry}. Run 'npm run build' first.`);

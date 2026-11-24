@@ -1,8 +1,10 @@
 const statusPill = document.getElementById("status-pill");
 const portInput = document.getElementById("port-input");
 const tokenInput = document.getElementById("token-input");
+const autoPairBtn = document.getElementById("autopair-btn");
 const saveBtn = document.getElementById("save-btn");
 const stopBtn = document.getElementById("stop-btn");
+const pairCmd = document.getElementById("pair-cmd");
 const errorBox = document.getElementById("error-box");
 const tabCount = document.getElementById("tab-count");
 const tabList = document.getElementById("tab-list");
@@ -14,6 +16,10 @@ async function refresh() {
   portInput.value = String(state.port || 18792);
   if (state.hasToken && !tokenInput.value) {
     tokenInput.placeholder = "Token configured (enter new to replace)";
+  }
+
+  if (state.extensionId) {
+    pairCmd.innerHTML = `Zero-copy host: <code>npm run pair:chrome -- --extension-id ${state.extensionId}</code>`;
   }
 
   statusPill.className = "pill";
@@ -77,6 +83,11 @@ async function refresh() {
     }
   }
 }
+
+autoPairBtn.addEventListener("click", async () => {
+  await chrome.runtime.sendMessage({ type: "autoPair" });
+  setTimeout(() => void refresh(), 300);
+});
 
 saveBtn.addEventListener("click", async () => {
   const port = Number(portInput.value) || 18792;

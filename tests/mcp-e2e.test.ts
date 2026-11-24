@@ -16,9 +16,11 @@ function getFirstText(res: Awaited<ReturnType<Client["callTool"]>>): string {
 test("MCP stdio server end-to-end executes cua_status, cua_exec against live macOS Swift bridge, cua_reset, and cua_end_turn", async () => {
   const root = path.resolve(import.meta.dirname, "..", "..");
   const entry = path.join(root, "dist", "index.js");
-  const bridge = path.join(root, "dist", "bin", "agy-macos-bridge");
+  const appBridge = path.join(root, "dist", "app", "AGY Computer Use.app", "Contents", "MacOS", "agy-macos-bridge");
+  const rawBridge = path.join(root, "dist", "bin", "agy-macos-bridge");
+  const bridge = fs.existsSync(appBridge) ? appBridge : rawBridge;
   assert.ok(fs.existsSync(entry), "dist/index.js must be built before running E2E test");
-  assert.ok(fs.existsSync(bridge), "dist/bin/agy-macos-bridge must be built before running E2E test");
+  assert.ok(fs.existsSync(bridge), "Swift bridge binary must be built before running E2E test");
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cua-mcp-e2e-"));
 
@@ -30,10 +32,11 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
       AGY_CUA_CONFIG_DIR: tmpDir,
       AGY_CUA_RELAY_PORT: "0",
       AGY_CUA_BRIDGE_PATH: bridge,
+      AGY_CUA_DISABLE_HUD: "1",
     },
   });
 
-  const client = new Client({ name: "agy-cua-test-client", version: "0.1.0" });
+  const client = new Client({ name: "agy-cua-test-client", version: "0.2.0" });
   await client.connect(transport);
 
   try {
@@ -50,19 +53,29 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
     assert.equal(typeof statusJson.desktop.axTrusted, "boolean");
     assert.ok(statusJson.desktop.osVersion.length > 0);
 
-    // Live Swift bridge execution + REPL persistence across turns.
+    // Live Swift bridge execution + abort flag + REPL persistence across turns.
     const exec1 = await client.callTool({
       name: "cua_exec",
       arguments: {
         code: `
+          await desktop.clearAbort();
+          const st = await desktop.status();
+          const abortCheck = await desktop.isAborted();
           const apps = await desktop.listApps();
           const wins = await desktop.listWindows();
-          ({ appCount: apps.length, winCount: wins.length, firstApp: apps[0]?.name ?? null })
+          ({
+            axTrusted: st.axTrusted,
+            aborted: abortCheck.aborted,
+            appCount: apps.length,
+            winCount: wins.length,
+            titledWindows: wins.filter((w) => w.title && w.title.length > 0).length
+          })
         `,
       },
     });
     const text1 = getFirstText(exec1);
     assert.match(text1, /"appCount":/);
+    assert.match(text1, /"aborted": false/);
 
     const exec2 = await client.callTool({
       name: "cua_exec",

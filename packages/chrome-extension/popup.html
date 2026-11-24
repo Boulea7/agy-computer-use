@@ -24,14 +24,17 @@
 
       <label class="field">
         <span>Pairing Token</span>
-        <input id="token-input" type="password" placeholder="Paste token from pairing.json" />
+        <input id="token-input" type="password" placeholder="Auto-pair or paste pairing.json token" />
       </label>
 
       <div class="actions">
+        <button id="autopair-btn" class="btn btn-secondary" type="button">Auto-Pair</button>
         <button id="save-btn" class="btn btn-primary" type="button">Save &amp; Connect</button>
+      </div>
+      <div class="actions">
         <button id="stop-btn" class="btn btn-danger" type="button">Release All Tabs</button>
       </div>
-      <p id="hint" class="hint">Run <code>npm run doctor -- --show-token</code> or inspect <code>~/.config/agy-computer-use/pairing.json</code>.</p>
+      <p id="pair-cmd" class="hint"></p>
       <p id="error-box" class="error hidden"></p>
     </section>
 

@@ -9,7 +9,7 @@ import { ChromeBrowserClient } from "../chrome/browser-client.js";
 import { MacOSBridgeClient } from "../desktop/macos-client.js";
 import type { ImageOutput } from "../types.js";
 
-const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API:
+const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.2):
 
 1. macOS Native Apps (desktop.*):
    - await desktop.status()
@@ -18,6 +18,7 @@ const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API:
    - await desktop.launchApp("Calculator" | "com.apple.calculator")
    - await desktop.activateWindow(windowId)
    - await desktop.getWindowState({ windowId, includeText: true, includeScreenshot: false, annotate: false, disableDiff: false, query })
+   - await desktop.waitFor({ windowId, query: "Save", timeoutMs: 10000 })
    - await desktop.click({ windowId, ref: "e3" } | { windowId, x, y, button, count, key })
    - await desktop.setValue({ windowId, ref: "e4", value: "text" })
    - await desktop.typeText({ windowId, text, ref })
@@ -28,19 +29,23 @@ const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API:
    - await desktop.screenshot({ windowId, annotate: true })
    - await desktop.zoom({ windowId, x, y, width, height })
    - await desktop.clipboardRead() / await desktop.clipboardWrite("...")
+   - await desktop.showHud("AGY active · Press Esc to stop") / await desktop.hideHud()
+   - await desktop.isAborted() / await desktop.clearAbort()
 
 2. Real Chrome Tabs (chrome.*):
    - await chrome.status()
    - const tabs = await chrome.user.openTabs()
    - const tab = await chrome.user.claimTab(tabs[0])   // fail-closed exact {tabId, url, title}
    - const tab = await chrome.tabs.new("https://example.com")
-   - await tab.ax.snapshot({ disableDiff: false, query, includeScreenshot: false })
-   - await tab.ax.click("e5")
-   - await tab.ax.setValue("e6", "hello")
-   - await tab.ax.typeText("e6", "hello")
-   - await tab.ax.pressKey(null, "Return")
-   - await tab.ax.scroll("e1", "down", 400)
-   - await tab.screenshot({ fullPage: false })
+   - await tab.ax.snapshot({ disableDiff: false, query, includeScreenshot: false, annotate: false })
+   - await tab.ax.write("state" | "screenshot" | "both", { disableDiff, query, annotate })
+   - await tab.ax.click("e5") / setValue("e6", "hello") / typeText("e6", "hello") / pressKey(null, "Return") / scroll("e1", "down", 400)
+   - tab.locator(css) / getByRole(role, { name }) / getByText(text) / getByLabel(label) / getByPlaceholder(text) / getByTestId(id)
+     -> .first() / .nth(i) / .count() / .textContent() / .fill(v) / .click() / .check() / .uncheck() / .hover() / .waitFor()
+   - await tab.waitFor({ text, selector, url, timeoutMs })
+   - await tab.content({ maxChars: 16000 })
+   - await tab.getDialog() / await tab.handleDialog({ accept: true, promptText })
+   - await tab.screenshot({ annotate: true, fullPage: false })
    - await tab.zoom({ x, y, width, height })
    - await tab.eval("document.title")
    - await tab.logs()
@@ -100,11 +105,12 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
 
   const endTurn = async (releaseTabs = false) => {
     await chromeClient.endTurn(releaseTabs);
+    await desktopClient.hideHudIfActive();
   };
 
   const server = new McpServer({
     name: "agy-computer-use",
-    version: "0.1.0",
+    version: "0.2.0",
   });
 
   server.registerTool(

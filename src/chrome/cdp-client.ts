@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { WebSocket } from "ws";
 
 interface CDPTarget {
@@ -21,6 +24,33 @@ export interface LogEntry {
   text: string;
 }
 
+export interface ChromeDialogInfo {
+  type: "alert" | "confirm" | "prompt" | "beforeunload";
+  message: string;
+  defaultPrompt?: string;
+  url?: string;
+}
+
+export function discoverChromeDevToolsPort(): string | null {
+  const candidates = [
+    path.join(os.homedir(), "Library", "Application Support", "Google", "Chrome", "DevToolsActivePort"),
+    path.join(os.homedir(), ".config", "google-chrome", "DevToolsActivePort"),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/).map((s) => s.trim());
+      const port = Number(lines[0]);
+      if (Number.isInteger(port) && port > 0 && port < 65536) {
+        return `http://127.0.0.1:${port}`;
+      }
+    } catch {
+      // Ignore unreadable port file.
+    }
+  }
+  return null;
+}
+
 export class DirectCdpClient {
   private readonly sessions = new Map<
     string,
@@ -29,14 +59,21 @@ export class DirectCdpClient {
       nextId: number;
       pending: Map<number, PendingCDP>;
       logs: LogEntry[];
+      dialog: ChromeDialogInfo | null;
     }
   >();
 
-  constructor(private readonly baseUrl = process.env.AGY_CUA_CDP_URL ?? "http://127.0.0.1:9222") {}
+  constructor(private readonly explicitBaseUrl?: string) {}
+
+  private resolveBaseUrl(): string {
+    if (this.explicitBaseUrl) return this.explicitBaseUrl;
+    if (process.env.AGY_CUA_CDP_URL) return process.env.AGY_CUA_CDP_URL;
+    return discoverChromeDevToolsPort() ?? "http://127.0.0.1:9222";
+  }
 
   async isAvailable(): Promise<boolean> {
     try {
-      const resp = await fetch(`${this.baseUrl}/json/version`, {
+      const resp = await fetch(`${this.resolveBaseUrl()}/json/version`, {
         signal: AbortSignal.timeout(800),
       });
       return resp.ok;
@@ -46,7 +83,7 @@ export class DirectCdpClient {
   }
 
   async listPages(): Promise<CDPTarget[]> {
-    const resp = await fetch(`${this.baseUrl}/json/list`, {
+    const resp = await fetch(`${this.resolveBaseUrl()}/json/list`, {
       signal: AbortSignal.timeout(2_000),
     });
     if (!resp.ok) {
@@ -57,7 +94,7 @@ export class DirectCdpClient {
   }
 
   async newPage(url = "about:blank"): Promise<CDPTarget> {
-    const resp = await fetch(`${this.baseUrl}/json/new?${encodeURIComponent(url)}`, {
+    const resp = await fetch(`${this.resolveBaseUrl()}/json/new?${encodeURIComponent(url)}`, {
       method: "PUT",
       signal: AbortSignal.timeout(3_000),
     });
@@ -73,7 +110,7 @@ export class DirectCdpClient {
       s.ws.close();
       this.sessions.delete(targetId);
     }
-    await fetch(`${this.baseUrl}/json/close/${encodeURIComponent(targetId)}`, {
+    await fetch(`${this.resolveBaseUrl()}/json/close/${encodeURIComponent(targetId)}`, {
       signal: AbortSignal.timeout(2_000),
     }).catch(() => {});
   }
@@ -97,6 +134,7 @@ export class DirectCdpClient {
       nextId: 1,
       pending: new Map<number, PendingCDP>(),
       logs: [] as LogEntry[],
+      dialog: null as ChromeDialogInfo | null,
     };
 
     ws.on("message", (raw) => {
@@ -121,7 +159,16 @@ export class DirectCdpClient {
           return;
         }
 
-        if (msg.method === "Runtime.consoleAPICalled" && msg.params) {
+        if (msg.method === "Page.javascriptDialogOpening" && msg.params) {
+          session.dialog = {
+            type: String(msg.params.type ?? "alert") as ChromeDialogInfo["type"],
+            message: String(msg.params.message ?? ""),
+            defaultPrompt: msg.params.defaultPrompt ? String(msg.params.defaultPrompt) : undefined,
+            url: msg.params.url ? String(msg.params.url) : undefined,
+          };
+        } else if (msg.method === "Page.javascriptDialogClosed") {
+          session.dialog = null;
+        } else if (msg.method === "Runtime.consoleAPICalled" && msg.params) {
           const args = (msg.params.args as Array<{ value?: unknown; description?: string }> | undefined) ?? [];
           const text = args.map((a) => (a.value !== undefined ? String(a.value) : a.description ?? "")).join(" ");
           pushLog(session.logs, {
@@ -207,6 +254,15 @@ export class DirectCdpClient {
 
   getLogs(targetId: string): LogEntry[] {
     return [...(this.sessions.get(targetId)?.logs ?? [])];
+  }
+
+  getDialog(targetId: string): ChromeDialogInfo | null {
+    return this.sessions.get(targetId)?.dialog ?? null;
+  }
+
+  clearDialog(targetId: string): void {
+    const s = this.sessions.get(targetId);
+    if (s) s.dialog = null;
   }
 
   detach(targetId: string): void {

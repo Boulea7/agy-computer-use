@@ -33,6 +33,10 @@ export function resolveBridgeBinaryPath(): string {
 
   let dir = path.dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 6; i += 1) {
+    const appCandidate = path.join(dir, "dist", "app", "AGY Computer Use.app", "Contents", "MacOS", "agy-macos-bridge");
+    if (fs.existsSync(appCandidate)) return appCandidate;
+    const siblingApp = path.join(dir, "app", "AGY Computer Use.app", "Contents", "MacOS", "agy-macos-bridge");
+    if (fs.existsSync(siblingApp)) return siblingApp;
     const candidate = path.join(dir, "dist", "bin", "agy-macos-bridge");
     if (fs.existsSync(candidate)) return candidate;
     const sibling = path.join(dir, "bin", "agy-macos-bridge");
@@ -53,6 +57,7 @@ export class MacOSBridgeClient {
   private readonly pending = new Map<string, PendingRequest>();
   private readonly windowSnapshots = new Map<number, StoredWindowRefs>();
   private binaryPath: string | null = null;
+  private hudShown = false;
 
   constructor(
     private readonly axDiff: AXDiffStore,
@@ -447,7 +452,56 @@ export class MacOSBridgeClient {
       },
 
       clipboardWrite: (text: string) => this.call("clipboard_write", { text }),
+
+      waitFor: async (opts: {
+        windowId: number;
+        query: string;
+        timeoutMs?: number;
+        pollMs?: number;
+      }) => {
+        const timeoutMs = opts.timeoutMs ?? 10_000;
+        const pollMs = opts.pollMs ?? 200;
+        const deadline = Date.now() + timeoutMs;
+
+        while (Date.now() <= deadline) {
+          const snap = await this.call<AXSnapshotResult>("ax_snapshot", {
+            windowId: opts.windowId,
+            maxDepth: 16,
+            maxNodes: 600,
+          });
+          const normalized = normalizeMacOSAXTree(snap.root);
+          const header = `[Window ${snap.window.id} | ${snap.window.ownerName} | ${JSON.stringify(snap.window.title || "")} | ${snap.snapshotId}]`;
+          const formatted = this.axDiff.format({
+            targetKey: `window:${opts.windowId}:wait`,
+            snapshotId: snap.snapshotId,
+            header,
+            root: normalized,
+            disableDiff: true,
+            query: opts.query,
+          });
+          if (formatted.refs.size > 1 || formatted.text.toLowerCase().includes(opts.query.toLowerCase())) {
+            return { ok: true, snapshotId: snap.snapshotId, axText: formatted.text };
+          }
+          await new Promise((r) => setTimeout(r, pollMs));
+        }
+        throw new Error(`desktop.waitFor timed out after ${timeoutMs}ms waiting for '${opts.query}' in window ${opts.windowId}`);
+      },
+
+      showHud: async (message = "AGY Computer Use active · Press Esc to stop") => {
+        this.hudShown = true;
+        return await this.call("hud_show", { message });
+      },
+
+      hideHud: () => this.hideHudIfActive(),
+      clearAbort: () => this.call("clear_abort"),
+      isAborted: () => this.call<{ aborted: boolean }>("is_aborted"),
     };
+  }
+
+  async hideHudIfActive(): Promise<void> {
+    if (!this.hudShown) return;
+    this.hudShown = false;
+    await this.call("hud_hide").catch(() => {});
   }
 
   private resolveRef(

@@ -151,3 +151,62 @@ test("AXDiffStore emits incremental diff on minor change and no-change summary w
   assert.equal(filtered.isDiff, false);
   assert.equal(filtered.refs.size, 2);
 });
+
+test("AXDiffStore recycles stable refs when new elements are inserted near the top", () => {
+  const store = new AXDiffStore();
+  const baseChildren = Array.from({ length: 10 }, (_, idx) => ({
+    role: "listitem",
+    name: `Item ${idx}`,
+    backendDOMNodeId: 200 + idx,
+    actions: [] as string[],
+    children: [],
+  }));
+
+  const first = store.format({
+    targetKey: "tab:1",
+    snapshotId: "web_1",
+    header: "[Tab 1]",
+    root: {
+      role: "RootWebArea",
+      name: "Page",
+      backendDOMNodeId: 1,
+      actions: [],
+      children: [
+        { role: "textbox", name: "Input", backendDOMNodeId: 10, actions: [], children: [] },
+        ...baseChildren,
+      ],
+    },
+  });
+  assert.equal(first.isDiff, false);
+  const lastRefBefore = [...first.refs.entries()].find(([, v]) => v.name === "Item 9")?.[0];
+  assert.equal(lastRefBefore, "e12");
+
+  // Insert a StaticText node inside the textbox near the top; existing items must keep their refs!
+  const second = store.format({
+    targetKey: "tab:1",
+    snapshotId: "web_2",
+    header: "[Tab 1]",
+    root: {
+      role: "RootWebArea",
+      name: "Page",
+      backendDOMNodeId: 1,
+      actions: [],
+      children: [
+        {
+          role: "textbox",
+          name: "Input",
+          value: "Hello",
+          backendDOMNodeId: 10,
+          actions: [],
+          children: [{ role: "StaticText", name: "Hello", backendDOMNodeId: 11, actions: [], children: [] }],
+        },
+        ...baseChildren,
+      ],
+    },
+  });
+  assert.equal(second.isDiff, true);
+  assert.match(second.text, /\[diff vs web_1\]/);
+  const lastRefAfter = [...second.refs.entries()].find(([, v]) => v.name === "Item 9")?.[0];
+  assert.equal(lastRefAfter, "e12");
+  assert.match(second.text, /\+ .*StaticText.*Hello/);
+});

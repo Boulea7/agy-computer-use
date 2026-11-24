@@ -1,5 +1,6 @@
 const DEFAULT_PORT = 18792;
 const KEEPALIVE_ALARM = "agy-chrome-keepalive";
+const NATIVE_HOST_NAME = "com.boulea7.agy_chrome_bridge";
 const MAX_LOGS_PER_TAB = 100;
 
 const BLOCKED_PREFIXES = [
@@ -23,7 +24,7 @@ let reconnectDelayMs = 1500;
 let reconnectTimer = null;
 let pingTimer = null;
 
-/** @type {Map<number, { url: string; title: string; logs: Array<{ ts: string; source: string; level: string; text: string }> }>} */
+/** @type {Map<number, { url: string; title: string; logs: Array<{ ts: string; source: string; level: string; text: string }>; dialog: { type: string; message: string; defaultPrompt?: string; url?: string } | null }>} */
 const claimedTabs = new Map();
 
 function isBlockedUrl(url) {
@@ -39,6 +40,20 @@ async function getConfig() {
     port: Number(stored.port) || DEFAULT_PORT,
     token: typeof stored.token === "string" ? stored.token.trim() : "",
   };
+}
+
+async function tryNativePairing() {
+  try {
+    const resp = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, { type: "getPairing" });
+    if (resp && resp.ok && typeof resp.token === "string" && resp.token.length >= 16) {
+      const port = Number(resp.port) || DEFAULT_PORT;
+      await chrome.storage.local.set({ port, token: resp.token });
+      return { ok: true, port, token: resp.token };
+    }
+    return { ok: false, error: resp?.error || "Native host returned no pairing token" };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 async function updateBadge() {
@@ -78,10 +93,18 @@ async function connect() {
     return;
   }
 
-  const { port, token } = await getConfig();
+  let { port, token } = await getConfig();
+  if (!token) {
+    const auto = await tryNativePairing();
+    if (auto.ok) {
+      port = auto.port;
+      token = auto.token;
+    }
+  }
+
   if (!token) {
     connectionState = "missing_token";
-    lastError = "Set pairing token from ~/.config/agy-computer-use/pairing.json";
+    lastError = "No token yet. Paste token or run: npm run pair:chrome -- --extension-id " + chrome.runtime.id;
     await updateBadge();
     return;
   }
@@ -181,7 +204,7 @@ async function handleRelayMessage(socket, raw) {
 
 async function attachAndEnableDebugger(tabId, url, title) {
   await chrome.debugger.attach({ tabId }, "1.3");
-  claimedTabs.set(tabId, { url: url || "", title: title || "", logs: [] });
+  claimedTabs.set(tabId, { url: url || "", title: title || "", logs: [], dialog: null });
   const domains = ["Accessibility.enable", "DOM.enable", "Page.enable", "Runtime.enable", "Log.enable", "Network.enable"];
   for (const method of domains) {
     await chrome.debugger.sendCommand({ tabId }, method, {});
@@ -297,7 +320,17 @@ async function dispatchRpc(method, params) {
       }
       await chrome.action.setBadgeText({ text: "RUN" });
       await chrome.action.setBadgeBackgroundColor({ color: "#D97706" });
-      return await chrome.debugger.sendCommand({ tabId }, cdpMethod, cdpParams || {});
+      const res = await chrome.debugger.sendCommand({ tabId }, cdpMethod, cdpParams || {});
+      if (cdpMethod === "Page.handleJavaScriptDialog") {
+        const st = claimedTabs.get(tabId);
+        if (st) st.dialog = null;
+      }
+      return res;
+    }
+
+    case "getDialog": {
+      const state = claimedTabs.get(params.tabId);
+      return state ? state.dialog : null;
     }
 
     case "getLogs": {
@@ -334,7 +367,17 @@ async function dispatchRpc(method, params) {
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (typeof source.tabId !== "number") return;
-  if (method === "Runtime.consoleAPICalled" && params) {
+  const state = claimedTabs.get(source.tabId);
+  if (method === "Page.javascriptDialogOpening" && params && state) {
+    state.dialog = {
+      type: String(params.type || "alert"),
+      message: String(params.message || ""),
+      defaultPrompt: params.defaultPrompt ? String(params.defaultPrompt) : undefined,
+      url: params.url ? String(params.url) : undefined,
+    };
+  } else if (method === "Page.javascriptDialogClosed" && state) {
+    state.dialog = null;
+  } else if (method === "Runtime.consoleAPICalled" && params) {
     const args = Array.isArray(params.args) ? params.args : [];
     const text = args.map((a) => (a.value !== undefined ? String(a.value) : a.description || "")).join(" ");
     pushTabLog(source.tabId, {
@@ -403,12 +446,32 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
       sendResponse({
         ok: true,
+        extensionId: chrome.runtime.id,
         connectionState,
         lastError,
         port: cfg.port,
         hasToken: Boolean(cfg.token),
         claimedTabs: tabs,
       });
+      return;
+    }
+    if (msg.type === "autoPair") {
+      const res = await tryNativePairing();
+      if (res.ok) {
+        if (ws) {
+          try {
+            ws.close(1000, "Auto-paired");
+          } catch {
+            // Ignore.
+          }
+          ws = null;
+        }
+        reconnectDelayMs = 1500;
+        await connect();
+      } else {
+        lastError = res.error || "Auto-pair failed";
+      }
+      sendResponse(res);
       return;
     }
     if (msg.type === "saveConfig") {

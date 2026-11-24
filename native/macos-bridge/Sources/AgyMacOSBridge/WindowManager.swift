@@ -47,7 +47,80 @@ enum WindowManager {
                 )
             )
         }
-        return windows
+        return enrichWindowTitlesViaAX(windows)
+    }
+
+    private static func enrichWindowTitlesViaAX(_ windows: [WindowInfo]) -> [WindowInfo] {
+        guard AXIsProcessTrusted() else { return windows }
+
+        let regularPids = Set(
+            NSWorkspace.shared.runningApplications
+                .filter { $0.activationPolicy == .regular }
+                .map { Int($0.processIdentifier) }
+        )
+
+        var missingByPid: [Int: [Int]] = [:]
+        for (idx, win) in windows.enumerated() where win.title.isEmpty && regularPids.contains(win.ownerPid) {
+            missingByPid[win.ownerPid, default: []].append(idx)
+        }
+        guard !missingByPid.isEmpty else { return windows }
+
+        var updated = windows
+        for (pid, indices) in missingByPid {
+            let appEl = AXUIElementCreateApplication(pid_t(pid))
+            AXUIElementSetMessagingTimeout(appEl, 0.15)
+            var value: AnyObject?
+            let err = AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &value)
+            guard err == .success, let axWindows = value as? [AXUIElement], !axWindows.isEmpty else {
+                continue
+            }
+
+            let candidates: [(title: String, pos: CGPoint?, size: CGSize?)] = axWindows.compactMap { el in
+                AXUIElementSetMessagingTimeout(el, 0.15)
+                guard let t = AXHelpers.stringAttribute(el, kAXTitleAttribute), !t.isEmpty else { return nil }
+                return (
+                    title: t,
+                    pos: AXHelpers.pointAttribute(el, kAXPositionAttribute),
+                    size: AXHelpers.sizeAttribute(el, kAXSizeAttribute)
+                )
+            }
+            guard !candidates.isEmpty else { continue }
+
+            for idx in indices {
+                let target = updated[idx]
+                var bestTitle: String?
+                var bestScore = Double.greatestFiniteMagnitude
+                for cand in candidates {
+                    var score = 0.0
+                    if let p = cand.pos, let s = cand.size {
+                        score = abs(Double(p.x) - target.bounds.x)
+                            + abs(Double(p.y) - target.bounds.y)
+                            + abs(Double(s.width) - target.bounds.width)
+                            + abs(Double(s.height) - target.bounds.height)
+                    } else if candidates.count == 1 && indices.count == 1 {
+                        score = 0.0
+                    } else {
+                        score = 10_000.0
+                    }
+                    if score < bestScore {
+                        bestScore = score
+                        bestTitle = cand.title
+                    }
+                }
+                if let resolvedTitle = bestTitle, bestScore < 40.0 || (candidates.count == 1 && indices.count == 1) {
+                    updated[idx] = WindowInfo(
+                        id: target.id,
+                        title: resolvedTitle,
+                        ownerPid: target.ownerPid,
+                        ownerName: target.ownerName,
+                        bundleId: target.bundleId,
+                        active: target.active,
+                        bounds: target.bounds
+                    )
+                }
+            }
+        }
+        return updated
     }
 
     static func getWindow(windowId: Int) throws -> WindowInfo {

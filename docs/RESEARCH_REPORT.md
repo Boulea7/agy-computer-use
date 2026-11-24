@@ -166,3 +166,24 @@ Google AntiGravity (Rules + Skill + Stop Hook + `cua-operator` Subagent)
 3. **加载 Chrome 控制扩展（可选，用于接管真实已登录 Chrome）**：
    - Chrome 打开 `chrome://extensions` -> 开启**开发者模式** -> **加载已解压的扩展程序** -> 选择仓库下的 `packages/chrome-extension/`。
    - 点击扩展图标，填入端口 `18792` 与 `npm run doctor -- --show-token` 输出的配对 Token，点击 **Save & Connect** 即可实时接入。
+
+
+---
+
+## 六、v0.2 深度能力补齐（缩小最后一公里体验差距）
+
+在 v0.1 打通基础双端架构后，v0.2 重点补齐了与 Codex / Claude Code 体感差距最大的 6 项工程能力：
+
+1. **独立签名权限载体 `AGY Computer Use.app`（`com.boulea7.agy-computer-use`）**
+   - 通过 `scripts/build-app-bundle.sh` 将 Swift 6 原生桥接封装为 `LSUIElement` 后台应用并做稳定 Identifier 签名（配合原子替换 `mv` 保证 arm64 APFS inode 代码签名缓存不冲突），避免每次重编或更换终端丢失 macOS TCC 授权。
+2. **无录屏权限下的 AX 窗口标题补全**
+   - macOS 14+/27 在未授予屏幕录制权限时会隐去 `CGWindowListCopyWindowInfo` 的窗口标题；v0.2 通过 `AXUIElementSetMessagingTimeout`（150ms 保护）按常规 GUI 应用匹配 `AXWindow` 位置尺寸并回填真实标题。
+3. **非抢占式桌面悬浮 HUD 与全局 `Esc` 急停**
+   - `HUDController.swift` 提供顶栏半透明状态胶囊（`desktop.showHud()` / `desktop.hideHud()`）与跨空间全局 `Esc` 监听，输入阶段实时检查 `AbortState` 并在触发后抛出 `USER_ABORTED`，由 `Stop` Hook 自动隐藏浮窗。
+4. **Playwright 风格 Locator 与网页高阶能力（零 Playwright 二进制依赖）**
+   - 新增 `src/chrome/locators.ts`：支持 `tab.locator`、`tab.getByRole`、`tab.getByText`、`tab.getByLabel`、`tab.getByPlaceholder`、`tab.getByTestId`、Shadow DOM 穿透及真实 CDP `Input.dispatchMouseEvent` 点击。
+   - 补齐 `tab.ax.write("state" | "screenshot" | "both")`、动作后智能稳定等待、`tab.waitFor`、`desktop.waitFor`、`tab.content()` Markdown 正文抽取、JS 弹窗跟踪与处理（`tab.getDialog()` / `tab.handleDialog()`）、网页版 Set-of-Mark 标注（`tab.screenshot({ annotate: true })`）及 `DevToolsActivePort` 自动发现。
+5. **Chrome Native Messaging 免复制配对**
+   - 新增 `src/chrome/native-host.ts` 与 `npm run pair:chrome -- --extension-id <id>`，自动注册独立 Native Host 清单 `com.boulea7.agy_chrome_bridge.json`（不触碰 Codex 原有 `com.openai.codexextension.json`），扩展端弹窗支持一键 **Auto-Pair**。
+6. **真实无头 Google Chrome 158 端到端集成测试**
+   - 新增 `tests/chrome-cdp-real.test.ts` 与 `tests/native-host.test.ts`，在隔离临时 Profile 中启动真实 Chrome 158 验证 AX Diff、Shadow DOM Locator、Markdown 抽取、Web SoM 标注清理、2x `zoom` 与 `window.confirm` 弹窗处理全链路。

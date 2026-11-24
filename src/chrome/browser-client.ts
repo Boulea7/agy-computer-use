@@ -5,7 +5,8 @@ import path from "node:path";
 import { AXDiffStore, normalizeCDPAXTree, type CDPAXNode } from "../core/ax-diff.js";
 import { assertSafeBrowserUrl } from "../core/safety.js";
 import type { ChromeTabInfo, ImageOutput, RefTarget } from "../types.js";
-import { DirectCdpClient, type LogEntry } from "./cdp-client.js";
+import { DirectCdpClient, type ChromeDialogInfo, type LogEntry } from "./cdp-client.js";
+import { TabLocator, type CdpSendFn } from "./locators.js";
 import { ChromeRelayServer } from "./relay-server.js";
 
 interface ClaimedTabHandle {
@@ -36,6 +37,125 @@ const KEY_CODE_MAP: Record<string, { key: string; code: string; keyCode: number 
   page_up: { key: "PageUp", code: "PageUp", keyCode: 33 },
   page_down: { key: "PageDown", code: "PageDown", keyCode: 34 },
 };
+
+const WEB_SOM_INJECT_SCRIPT = `(() => {
+  const existing = document.getElementById("__agy_som_overlay__");
+  if (existing) existing.remove();
+
+  const overlay = document.createElement("div");
+  overlay.id = "__agy_som_overlay__";
+  overlay.setAttribute("data-agy-som-overlay", "true");
+  Object.assign(overlay.style, {
+    position: "fixed",
+    inset: "0",
+    pointerEvents: "none",
+    zIndex: "2147483647",
+    margin: "0",
+    padding: "0",
+  });
+
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const selectors = 'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], [role="link"], [role="textbox"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"]';
+  const candidates = Array.from(document.querySelectorAll(selectors));
+  const annotations = [];
+  let idx = 0;
+
+  for (const el of candidates) {
+    if (idx >= 80) break;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6) continue;
+    if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) continue;
+
+    idx += 1;
+    const ref = "w" + idx;
+
+    const box = document.createElement("div");
+    Object.assign(box.style, {
+      position: "fixed",
+      left: Math.max(0, r.left) + "px",
+      top: Math.max(0, r.top) + "px",
+      width: Math.min(vw - Math.max(0, r.left), r.width) + "px",
+      height: Math.min(vh - Math.max(0, r.top), r.height) + "px",
+      border: "1.5px solid #ea580c",
+      boxSizing: "border-box",
+      pointerEvents: "none",
+    });
+
+    const badge = document.createElement("span");
+    badge.textContent = ref;
+    Object.assign(badge.style, {
+      position: "absolute",
+      left: "0",
+      top: "-14px",
+      background: "#ea580c",
+      color: "#ffffff",
+      fontFamily: "ui-monospace, Menlo, monospace",
+      fontSize: "10px",
+      fontWeight: "700",
+      lineHeight: "12px",
+      padding: "1px 4px",
+      borderRadius: "3px",
+      whiteSpace: "nowrap",
+    });
+    if (r.top < 16) badge.style.top = "0px";
+
+    box.appendChild(badge);
+    overlay.appendChild(box);
+
+    annotations.push({
+      ref,
+      role: el.getAttribute("role") || el.tagName.toLowerCase(),
+      text: (el.getAttribute("aria-label") || el.innerText || el.value || el.getAttribute("placeholder") || "").replace(/\\s+/g, " ").trim().slice(0, 80),
+      rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+    });
+  }
+
+  (document.documentElement || document.body).appendChild(overlay);
+  return annotations;
+})()`;
+
+const WEB_SOM_CLEANUP_SCRIPT = `(() => {
+  const existing = document.getElementById("__agy_som_overlay__");
+  if (existing) existing.remove();
+  return true;
+})()`;
+
+const READABLE_CONTENT_SCRIPT = `((maxChars) => {
+  const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+  const root = document.querySelector("main, article, [role='main']") || document.body;
+  const lines = ["# " + norm(document.title || "Untitled"), "URL: " + location.href, ""];
+  const seen = new Set();
+
+  if (root) {
+    const els = root.querySelectorAll("h1, h2, h3, h4, p, li, blockquote, pre, td, th, a[href]");
+    for (const el of els) {
+      if (el.closest("nav, footer, script, style, noscript")) continue;
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      const tag = el.tagName.toLowerCase();
+      if (tag === "a" && el.closest("p, li, h1, h2, h3, h4")) continue;
+      const txt = norm(el.innerText || el.textContent || "");
+      if (!txt || seen.has(txt)) continue;
+      seen.add(txt);
+
+      if (tag === "h1") lines.push("# " + txt);
+      else if (tag === "h2") lines.push("## " + txt);
+      else if (tag === "h3" || tag === "h4") lines.push("### " + txt);
+      else if (tag === "li") lines.push("- " + txt);
+      else if (tag === "a") lines.push("[" + txt + "](" + el.href + ")");
+      else lines.push(txt);
+    }
+  }
+
+  let out = lines.join("\\n");
+  if (out.length > maxChars) {
+    out = out.slice(0, maxChars) + "\\n... [truncated]";
+  }
+  return out;
+})`;
 
 function persistBrowserScreenshot(base64: string): string {
   const dir = path.join(os.homedir(), ".cache", "agy-computer-use", "screenshots");
@@ -99,9 +219,13 @@ export class ChromeBrowserClient {
     );
   }
 
-  private async sendCdp(handle: ClaimedTabHandle, method: string, params: Record<string, unknown> = {}) {
+  private async sendCdp<T = unknown>(
+    handle: ClaimedTabHandle,
+    method: string,
+    params: Record<string, unknown> = {}
+  ): Promise<T> {
     if (handle.mode === "extension") {
-      return await this.relay.callExtension("cdp", {
+      return await this.relay.callExtension<T>("cdp", {
         tabId: handle.tabId,
         method,
         params,
@@ -110,11 +234,14 @@ export class ChromeBrowserClient {
     if (!handle.cdpTargetId) {
       throw new Error(`Missing CDP targetId for tab ${handle.tabId}`);
     }
-    return await this.cdp.send(handle.cdpTargetId, method, params);
+    return await this.cdp.send<T>(handle.cdpTargetId, method, params);
   }
 
   private wrapTab(handle: ClaimedTabHandle) {
     const self = this;
+    const cdpFn: CdpSendFn = <T = unknown>(method: string, params: Record<string, unknown> = {}) =>
+      self.sendCdp<T>(handle, method, params);
+    const noopSettle = async () => {};
 
     const resolveDomBoxCenter = async (ref: string) => {
       const target = handle.refs.get(ref);
@@ -174,14 +301,117 @@ export class ChromeBrowserClient {
       }
     };
 
+    const rootLocator = new TabLocator(cdpFn, { steps: [] }, noopSettle);
+
+    const evalPage = async <T = unknown>(expression: string): Promise<T> => {
+      const res = (await self.sendCdp(handle, "Runtime.evaluate", {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      })) as {
+        result?: { value?: T; description?: string };
+        exceptionDetails?: { text?: string; exception?: { description?: string } };
+      };
+      if (res.exceptionDetails) {
+        throw new Error(
+          res.exceptionDetails.exception?.description ??
+            res.exceptionDetails.text ??
+            "Page evaluation failed"
+        );
+      }
+      return res.result?.value as T;
+    };
+
+    const captureScreenshot = async (
+      opts: { fullPage?: boolean; quality?: number; annotate?: boolean; emit?: boolean } = {}
+    ) => {
+      let annotations: Array<{
+        ref: string;
+        role: string;
+        text: string;
+        rect: { x: number; y: number; width: number; height: number };
+      }> = [];
+
+      try {
+        if (opts.annotate) {
+          annotations = (await evalPage<typeof annotations>(WEB_SOM_INJECT_SCRIPT)) ?? [];
+        }
+        const res = (await self.sendCdp(handle, "Page.captureScreenshot", {
+          format: "jpeg",
+          quality: opts.quality ?? 82,
+          captureBeyondViewport: opts.fullPage ?? false,
+        })) as { data: string };
+        const filepath = persistBrowserScreenshot(res.data);
+        const out = {
+          filepath,
+          mimeType: "image/jpeg",
+          base64: res.data,
+          annotations: opts.annotate ? annotations : undefined,
+        };
+        if (opts.emit !== false) {
+          self.onImage?.({
+            base64: out.base64,
+            mimeType: out.mimeType,
+            filepath: out.filepath,
+            label: `Chrome tab ${handle.tabId}`,
+          });
+        }
+        return out;
+      } finally {
+        if (opts.annotate) {
+          await evalPage(WEB_SOM_CLEANUP_SCRIPT).catch(() => {});
+        }
+      }
+    };
+
+    const takeAxSnapshot = async (
+      opts: { disableDiff?: boolean; query?: string; includeScreenshot?: boolean; annotate?: boolean } = {}
+    ) => {
+      const [meta, treeRes] = await Promise.all([
+        evalPage<{ title: string; url: string }>("({ title: document.title, url: location.href })"),
+        self.sendCdp(handle, "Accessibility.getFullAXTree") as Promise<{ nodes?: CDPAXNode[] }>,
+      ]);
+      const snapshotId = `web_${crypto.randomBytes(5).toString("hex")}`;
+      const normalized = normalizeCDPAXTree(treeRes.nodes ?? []);
+      const header = `[Chrome Tab ${handle.tabId} | ${JSON.stringify(meta.title)} | ${meta.url} | ${snapshotId}]`;
+      const formatted = self.axDiff.format({
+        targetKey: `tab:${handle.tabKey}`,
+        snapshotId,
+        header,
+        root: normalized,
+        disableDiff: opts.disableDiff,
+        query: opts.query,
+      });
+      handle.snapshotId = snapshotId;
+      handle.refs = formatted.refs;
+
+      let screenshot: Awaited<ReturnType<typeof captureScreenshot>> | undefined;
+      if (opts.includeScreenshot) {
+        screenshot = await captureScreenshot({ annotate: opts.annotate, emit: true });
+      }
+
+      return {
+        snapshotId,
+        title: meta.title,
+        url: meta.url,
+        text: formatted.text,
+        isDiff: formatted.isDiff,
+        screenshot,
+      };
+    };
+
     const tabApi = {
       id: handle.tabId,
       windowId: handle.windowId,
       mode: handle.mode,
 
-      goto: async (url: string) => {
+      goto: async (url: string, opts: { settleMs?: number } = {}) => {
         assertSafeBrowserUrl(url);
-        return await self.sendCdp(handle, "Page.navigate", { url });
+        const nav = await self.sendCdp(handle, "Page.navigate", { url });
+        if ((opts.settleMs ?? 250) > 0) {
+          await new Promise((r) => setTimeout(r, opts.settleMs ?? 250));
+        }
+        return nav;
       },
 
       back: async () => {
@@ -212,47 +442,71 @@ export class ChromeBrowserClient {
         return await self.sendCdp(handle, "Page.reload", { ignoreCache });
       },
 
-      eval: async <T = unknown>(expression: string): Promise<T> => {
-        const res = (await self.sendCdp(handle, "Runtime.evaluate", {
-          expression,
-          awaitPromise: true,
-          returnByValue: true,
-        })) as {
-          result?: { value?: T; description?: string };
-          exceptionDetails?: { text?: string; exception?: { description?: string } };
-        };
-        if (res.exceptionDetails) {
-          throw new Error(
-            res.exceptionDetails.exception?.description ??
-              res.exceptionDetails.text ??
-              "Page evaluation failed"
-          );
-        }
-        return res.result?.value as T;
+      eval: evalPage,
+
+      content: async (opts: { maxChars?: number } = {}): Promise<string> => {
+        const maxChars = opts.maxChars ?? 16_000;
+        return await evalPage<string>(`(${READABLE_CONTENT_SCRIPT})(${Number(maxChars)})`);
       },
 
-      screenshot: async (opts: { fullPage?: boolean; quality?: number; emit?: boolean } = {}) => {
-        const res = (await self.sendCdp(handle, "Page.captureScreenshot", {
-          format: "jpeg",
-          quality: opts.quality ?? 82,
-          captureBeyondViewport: opts.fullPage ?? false,
-        })) as { data: string };
-        const filepath = persistBrowserScreenshot(res.data);
-        const out = {
-          filepath,
-          mimeType: "image/jpeg",
-          base64: res.data,
-        };
-        if (opts.emit !== false) {
-          self.onImage?.({
-            base64: out.base64,
-            mimeType: out.mimeType,
-            filepath: out.filepath,
-            label: `Chrome tab ${handle.tabId}`,
+      waitFor: async (opts: {
+        text?: string;
+        selector?: string;
+        url?: string;
+        timeoutMs?: number;
+        pollMs?: number;
+      }) => {
+        const timeoutMs = opts.timeoutMs ?? 10_000;
+        const pollMs = opts.pollMs ?? 100;
+        const deadline = Date.now() + timeoutMs;
+
+        while (Date.now() <= deadline) {
+          const matched = await evalPage<boolean>(
+            `(() => {
+              const cond = ${JSON.stringify(opts)};
+              if (cond.url && !location.href.includes(cond.url)) return false;
+              if (cond.selector && !document.querySelector(cond.selector)) return false;
+              if (cond.text) {
+                const bodyText = (document.body?.innerText || "").replace(/\\s+/g, " ");
+                if (!bodyText.includes(cond.text)) return false;
+              }
+              return true;
+            })()`
+          );
+          if (matched) return { ok: true };
+          await new Promise((r) => setTimeout(r, pollMs));
+        }
+        throw new Error(`tab.waitFor timed out after ${timeoutMs}ms: ${JSON.stringify(opts)}`);
+      },
+
+      getDialog: async (): Promise<ChromeDialogInfo | null> => {
+        if (handle.mode === "extension") {
+          return await self.relay.callExtension<ChromeDialogInfo | null>("getDialog", {
+            tabId: handle.tabId,
           });
         }
-        return out;
+        return handle.cdpTargetId ? self.cdp.getDialog(handle.cdpTargetId) : null;
       },
+
+      handleDialog: async (opts: { accept: boolean; promptText?: string }) => {
+        await self.sendCdp(handle, "Page.handleJavaScriptDialog", {
+          accept: opts.accept,
+          promptText: opts.promptText,
+        });
+        if (handle.mode === "cdp" && handle.cdpTargetId) {
+          self.cdp.clearDialog(handle.cdpTargetId);
+        }
+        return { handled: true, accept: opts.accept };
+      },
+
+      locator: (selector: string) => rootLocator.locator(selector),
+      getByRole: (role: string, opts?: { name?: string; exact?: boolean }) => rootLocator.getByRole(role, opts),
+      getByText: (text: string, opts?: { exact?: boolean }) => rootLocator.getByText(text, opts),
+      getByLabel: (text: string, opts?: { exact?: boolean }) => rootLocator.getByLabel(text, opts),
+      getByPlaceholder: (text: string, opts?: { exact?: boolean }) => rootLocator.getByPlaceholder(text, opts),
+      getByTestId: (id: string) => rootLocator.getByTestId(id),
+
+      screenshot: captureScreenshot,
 
       zoom: async (rect: { x: number; y: number; width: number; height: number; scale?: number; emit?: boolean }) => {
         const res = (await self.sendCdp(handle, "Page.captureScreenshot", {
@@ -311,49 +565,33 @@ export class ChromeBrowserClient {
       },
 
       ax: {
-        snapshot: async (opts: { disableDiff?: boolean; query?: string; includeScreenshot?: boolean } = {}) => {
-          const [meta, treeRes] = await Promise.all([
-            tabApi.eval<{ title: string; url: string }>(
-              "({ title: document.title, url: location.href })"
-            ),
-            self.sendCdp(handle, "Accessibility.getFullAXTree") as Promise<{ nodes?: CDPAXNode[] }>,
-          ]);
-          const snapshotId = `web_${crypto.randomBytes(5).toString("hex")}`;
-          const normalized = normalizeCDPAXTree(treeRes.nodes ?? []);
-          const header = `[Chrome Tab ${handle.tabId} | ${JSON.stringify(meta.title)} | ${meta.url} | ${snapshotId}]`;
-          const formatted = self.axDiff.format({
-            targetKey: `tab:${handle.tabKey}`,
-            snapshotId,
-            header,
-            root: normalized,
+        snapshot: takeAxSnapshot,
+        write: async (
+          mode: "state" | "screenshot" | "both" = "state",
+          opts: { disableDiff?: boolean; query?: string; annotate?: boolean } = {}
+        ) => {
+          if (mode === "screenshot") {
+            const shot = await captureScreenshot({ annotate: opts.annotate, emit: true });
+            return { screenshot: shot };
+          }
+          return await takeAxSnapshot({
             disableDiff: opts.disableDiff,
             query: opts.query,
+            includeScreenshot: mode === "both",
+            annotate: opts.annotate,
           });
-          handle.snapshotId = snapshotId;
-          handle.refs = formatted.refs;
-
-          let screenshot: { filepath: string; mimeType: string; base64: string } | undefined;
-          if (opts.includeScreenshot) {
-            screenshot = await tabApi.screenshot({ emit: true });
-          }
-
-          return {
-            snapshotId,
-            title: meta.title,
-            url: meta.url,
-            text: formatted.text,
-            isDiff: formatted.isDiff,
-            screenshot,
-          };
         },
 
         click: async (
           ref: string,
-          opts: { button?: "left" | "right" | "middle"; clickCount?: number; key?: string } = {}
+          opts: { button?: "left" | "right" | "middle"; clickCount?: number; key?: string; settleMs?: number } = {}
         ) => {
           const { cx, cy } = await resolveDomBoxCenter(ref);
           const modifiers = parseCdpModifiers(opts.key);
           await dispatchMouse(cx, cy, opts.button ?? "left", opts.clickCount ?? 1, modifiers);
+          if ((opts.settleMs ?? 120) > 0) {
+            await new Promise((r) => setTimeout(r, opts.settleMs ?? 120));
+          }
           return { clicked: ref, x: Math.round(cx), y: Math.round(cy) };
         },
 
@@ -401,7 +639,7 @@ export class ChromeBrowserClient {
           return { typed: text.length };
         },
 
-        pressKey: async (ref: string | null, chord: string) => {
+        pressKey: async (ref: string | null, chord: string, opts: { settleMs?: number } = {}) => {
           if (ref) {
             const target = handle.refs.get(ref);
             if (target?.backendDOMNodeId) {
@@ -425,6 +663,9 @@ export class ChromeBrowserClient {
             nativeVirtualKeyCode: keyCode,
             modifiers,
           });
+          if ((opts.settleMs ?? 120) > 0) {
+            await new Promise((r) => setTimeout(r, opts.settleMs ?? 120));
+          }
           return { pressed: chord };
         },
 
