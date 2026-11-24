@@ -1,0 +1,511 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+import { AXDiffStore, normalizeMacOSAXTree } from "../core/ax-diff.js";
+import type {
+  AXSnapshotResult,
+  AppInfo,
+  CaptureResult,
+  ImageOutput,
+  PermissionStatus,
+  RefTarget,
+  WindowInfo,
+} from "../types.js";
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface StoredWindowRefs {
+  snapshotId: string;
+  refs: Map<string, RefTarget>;
+}
+
+export function resolveBridgeBinaryPath(): string {
+  const envPath = process.env.AGY_CUA_BRIDGE_PATH;
+  if (envPath && fs.existsSync(envPath)) {
+    return envPath;
+  }
+
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 6; i += 1) {
+    const candidate = path.join(dir, "dist", "bin", "agy-macos-bridge");
+    if (fs.existsSync(candidate)) return candidate;
+    const sibling = path.join(dir, "bin", "agy-macos-bridge");
+    if (fs.existsSync(sibling)) return sibling;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  throw new Error(
+    "Native binary 'agy-macos-bridge' not found. Run 'npm run build:native' or set AGY_CUA_BRIDGE_PATH."
+  );
+}
+
+export class MacOSBridgeClient {
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private rl: readline.Interface | null = null;
+  private nextId = 1;
+  private readonly pending = new Map<string, PendingRequest>();
+  private readonly windowSnapshots = new Map<number, StoredWindowRefs>();
+  private binaryPath: string | null = null;
+
+  constructor(
+    private readonly axDiff: AXDiffStore,
+    private readonly onImage?: (img: ImageOutput) => void
+  ) {}
+
+  private ensureStarted(): ChildProcessWithoutNullStreams {
+    if (this.proc && !this.proc.killed && this.proc.exitCode === null) {
+      return this.proc;
+    }
+
+    this.binaryPath = resolveBridgeBinaryPath();
+    const child = spawn(this.binaryPath, ["serve"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const rl = readline.createInterface({ input: child.stdout });
+    rl.on("line", (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const msg = JSON.parse(trimmed) as {
+          id?: string;
+          ok?: boolean;
+          result?: unknown;
+          error?: { code?: string; message?: string };
+        };
+        if (!msg.id) return;
+        const entry = this.pending.get(msg.id);
+        if (!entry) return;
+        this.pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.ok) {
+          entry.resolve(msg.result);
+        } else {
+          const code = msg.error?.code ?? "BRIDGE_ERROR";
+          const text = msg.error?.message ?? "Unknown macOS bridge error";
+          entry.reject(new Error(`[${code}] ${text}`));
+        }
+      } catch {
+        // Ignore malformed non-JSON lines on stdout.
+      }
+    });
+
+    child.on("exit", (code) => {
+      this.rl?.close();
+      this.rl = null;
+      this.proc = null;
+      for (const [id, entry] of this.pending) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error(`agy-macos-bridge exited unexpectedly (code=${code ?? "signal"})`));
+        this.pending.delete(id);
+      }
+    });
+
+    this.proc = child;
+    this.rl = rl;
+    return child;
+  }
+
+  async call<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
+    const proc = this.ensureStarted();
+    const id = `req_${this.nextId++}`;
+
+    return await new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`macOS bridge call '${method}' timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+
+      this.pending.set(id, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        timer,
+      });
+
+      const payload = JSON.stringify({ id, method, params }) + "\n";
+      proc.stdin.write(payload, (err) => {
+        if (err) {
+          const entry = this.pending.get(id);
+          if (entry) {
+            clearTimeout(entry.timer);
+            this.pending.delete(id);
+          }
+          reject(err);
+        }
+      });
+    });
+  }
+
+  dispose(): void {
+    this.rl?.close();
+    this.rl = null;
+    if (this.proc && this.proc.exitCode === null) {
+      this.proc.kill("SIGTERM");
+    }
+    this.proc = null;
+  }
+
+  clearCaches(): void {
+    this.windowSnapshots.clear();
+  }
+
+  createReplApi() {
+    return {
+      status: () => this.call<PermissionStatus>("status"),
+      listApps: () => this.call<AppInfo[]>("list_apps"),
+      listWindows: () => this.call<WindowInfo[]>("list_windows"),
+      getWindow: (windowId: number) => this.call<WindowInfo>("get_window", { windowId }),
+      launchApp: (app: string) => this.call("launch_app", { app }),
+      activateWindow: (windowId: number) => this.call<WindowInfo>("activate_window", { windowId }),
+
+      getWindowState: async (opts: {
+        windowId: number;
+        includeText?: boolean;
+        includeScreenshot?: boolean;
+        annotate?: boolean;
+        disableDiff?: boolean;
+        query?: string;
+        maxDepth?: number;
+        maxNodes?: number;
+      }) => {
+        const includeText = opts.includeText ?? true;
+        const includeScreenshot = opts.includeScreenshot ?? false;
+        let snapshotId: string | undefined;
+        let axText: string | undefined;
+        let isDiff = false;
+        let windowInfo: WindowInfo | undefined;
+        let storedRefs: Map<string, RefTarget> | undefined;
+
+        if (includeText || opts.annotate) {
+          const snap = await this.call<AXSnapshotResult>("ax_snapshot", {
+            windowId: opts.windowId,
+            maxDepth: opts.maxDepth ?? 16,
+            maxNodes: opts.maxNodes ?? 600,
+          });
+          snapshotId = snap.snapshotId;
+          windowInfo = snap.window;
+          const normalized = normalizeMacOSAXTree(snap.root);
+          const header = `[Window ${snap.window.id} | ${snap.window.ownerName} | ${JSON.stringify(snap.window.title || "")} | ${snap.snapshotId}]`;
+          const formatted = this.axDiff.format({
+            targetKey: `window:${opts.windowId}`,
+            snapshotId: snap.snapshotId,
+            header,
+            root: normalized,
+            disableDiff: opts.disableDiff,
+            query: opts.query,
+          });
+          axText = formatted.text;
+          isDiff = formatted.isDiff;
+          storedRefs = formatted.refs;
+          this.windowSnapshots.set(opts.windowId, {
+            snapshotId: snap.snapshotId,
+            refs: formatted.refs,
+          });
+        } else {
+          windowInfo = await this.call<WindowInfo>("get_window", { windowId: opts.windowId });
+        }
+
+        let screenshot: CaptureResult | undefined;
+        if (includeScreenshot) {
+          const annotations = opts.annotate && storedRefs
+            ? buildAnnotationsFromRefs(storedRefs)
+            : [];
+          screenshot = await this.call<CaptureResult>("screenshot", {
+            windowId: opts.windowId,
+            annotations,
+          });
+          this.onImage?.({
+            base64: screenshot.base64,
+            mimeType: screenshot.mimeType,
+            filepath: screenshot.filepath,
+            label: `${windowInfo.ownerName} (${opts.windowId})`,
+          });
+        }
+
+        return {
+          window: windowInfo,
+          snapshotId,
+          axText,
+          isDiff,
+          screenshot,
+        };
+      },
+
+      click: async (opts: {
+        windowId?: number;
+        ref?: string;
+        snapshotId?: string;
+        x?: number;
+        y?: number;
+        button?: "left" | "right" | "middle";
+        count?: number;
+        key?: string;
+      }) => {
+        if (opts.ref) {
+          if (opts.windowId == null) {
+            throw new Error("windowId is required when clicking by ref.");
+          }
+          const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+          if (!resolved.target.nativeId) {
+            throw new Error(`Ref '${opts.ref}' has no nativeId.`);
+          }
+          return await this.call("ax_click", {
+            snapshotId: resolved.snapshotId,
+            windowId: opts.windowId,
+            nativeId: resolved.target.nativeId,
+            button: opts.button ?? "left",
+            count: opts.count ?? 1,
+            key: opts.key,
+          });
+        }
+        if (opts.x == null || opts.y == null) {
+          throw new Error("Provide either 'ref' or numeric 'x' and 'y' coordinates.");
+        }
+        return await this.call("click", {
+          windowId: opts.windowId,
+          x: opts.x,
+          y: opts.y,
+          button: opts.button ?? "left",
+          count: opts.count ?? 1,
+          key: opts.key,
+        });
+      },
+
+      setValue: async (opts: {
+        windowId: number;
+        ref: string;
+        value: string;
+        snapshotId?: string;
+      }) => {
+        const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+        if (!resolved.target.nativeId) {
+          throw new Error(`Ref '${opts.ref}' has no nativeId.`);
+        }
+        return await this.call("ax_set_value", {
+          snapshotId: resolved.snapshotId,
+          windowId: opts.windowId,
+          nativeId: resolved.target.nativeId,
+          value: opts.value,
+        });
+      },
+
+      typeText: async (opts: {
+        windowId?: number;
+        text: string;
+        ref?: string;
+        snapshotId?: string;
+      }) => {
+        let nativeId: string | undefined;
+        let snapshotId = opts.snapshotId;
+        if (opts.ref) {
+          if (opts.windowId == null) throw new Error("windowId is required when ref is supplied.");
+          const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+          nativeId = resolved.target.nativeId;
+          snapshotId = resolved.snapshotId;
+        }
+        return await this.call("type_text", {
+          windowId: opts.windowId,
+          text: opts.text,
+          nativeId,
+          snapshotId,
+        });
+      },
+
+      pressKey: async (opts: {
+        windowId?: number;
+        key: string;
+        ref?: string;
+        snapshotId?: string;
+      }) => {
+        let nativeId: string | undefined;
+        let snapshotId = opts.snapshotId;
+        if (opts.ref) {
+          if (opts.windowId == null) throw new Error("windowId is required when ref is supplied.");
+          const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+          nativeId = resolved.target.nativeId;
+          snapshotId = resolved.snapshotId;
+        }
+        return await this.call("press_key", {
+          windowId: opts.windowId,
+          key: opts.key,
+          nativeId,
+          snapshotId,
+        });
+      },
+
+      scroll: async (opts: {
+        windowId?: number;
+        x?: number;
+        y?: number;
+        ref?: string;
+        snapshotId?: string;
+        deltaX?: number;
+        deltaY?: number;
+      }) => {
+        let x = opts.x;
+        let y = opts.y;
+        if ((x == null || y == null) && opts.ref && opts.windowId != null) {
+          const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+          if (resolved.target.bounds) {
+            x = resolved.target.bounds.x + resolved.target.bounds.width / 2;
+            y = resolved.target.bounds.y + resolved.target.bounds.height / 2;
+          }
+        }
+        if (x == null || y == null) {
+          throw new Error("Provide 'x'/'y' or a 'ref' with bounds to scroll.");
+        }
+        return await this.call("scroll", {
+          windowId: opts.windowId,
+          x,
+          y,
+          deltaX: opts.deltaX ?? 0,
+          deltaY: opts.deltaY ?? 0,
+        });
+      },
+
+      move: (opts: { windowId?: number; x: number; y: number }) =>
+        this.call("move", opts),
+
+      drag: (opts: { windowId?: number; fromX: number; fromY: number; toX: number; toY: number }) =>
+        this.call("drag", opts),
+
+      performAction: async (opts: {
+        windowId: number;
+        ref: string;
+        action: string;
+        snapshotId?: string;
+      }) => {
+        const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+        if (!resolved.target.nativeId) {
+          throw new Error(`Ref '${opts.ref}' has no nativeId.`);
+        }
+        return await this.call("ax_action", {
+          snapshotId: resolved.snapshotId,
+          windowId: opts.windowId,
+          nativeId: resolved.target.nativeId,
+          action: opts.action,
+        });
+      },
+
+      screenshot: async (opts: { windowId?: number; annotate?: boolean; emit?: boolean } = {}) => {
+        let annotations: Array<{ label: string; x: number; y: number; width: number; height: number }> = [];
+        if (opts.annotate && opts.windowId != null) {
+          const cached = this.windowSnapshots.get(opts.windowId);
+          if (cached) {
+            annotations = buildAnnotationsFromRefs(cached.refs);
+          }
+        }
+        const shot = await this.call<CaptureResult>("screenshot", {
+          windowId: opts.windowId,
+          annotations,
+        });
+        if (opts.emit !== false) {
+          this.onImage?.({
+            base64: shot.base64,
+            mimeType: shot.mimeType,
+            filepath: shot.filepath,
+          });
+        }
+        return shot;
+      },
+
+      zoom: async (opts: {
+        windowId?: number;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        emit?: boolean;
+      }) => {
+        const shot = await this.call<CaptureResult>("zoom", {
+          windowId: opts.windowId,
+          x: opts.x,
+          y: opts.y,
+          width: opts.width,
+          height: opts.height,
+        });
+        if (opts.emit !== false) {
+          this.onImage?.({
+            base64: shot.base64,
+            mimeType: shot.mimeType,
+            filepath: shot.filepath,
+          });
+        }
+        return shot;
+      },
+
+      clipboardRead: async () => {
+        const res = await this.call<{ text: string }>("clipboard_read");
+        return res.text;
+      },
+
+      clipboardWrite: (text: string) => this.call("clipboard_write", { text }),
+    };
+  }
+
+  private resolveRef(
+    windowId: number,
+    ref: string,
+    explicitSnapshotId?: string
+  ): { snapshotId: string; target: RefTarget } {
+    const stored = this.windowSnapshots.get(windowId);
+    if (!stored) {
+      throw new Error(
+        `No AX snapshot cached for window ${windowId}. Call desktop.getWindowState({ windowId: ${windowId} }) first.`
+      );
+    }
+    if (explicitSnapshotId && explicitSnapshotId !== stored.snapshotId) {
+      throw new Error(
+        `Snapshot mismatch: requested '${explicitSnapshotId}', latest is '${stored.snapshotId}'. Refresh window state first.`
+      );
+    }
+    const target = stored.refs.get(ref);
+    if (!target) {
+      throw new Error(
+        `Unknown ref '${ref}' in snapshot '${stored.snapshotId}'. Call desktop.getWindowState({ windowId: ${windowId} }) to get current refs.`
+      );
+    }
+    return { snapshotId: stored.snapshotId, target };
+  }
+}
+
+const INTERACTIVE_ROLES = new Set([
+  "button",
+  "textfield",
+  "textarea",
+  "searchfield",
+  "link",
+  "checkbox",
+  "radiobutton",
+  "menuitem",
+  "tab",
+  "popupbutton",
+  "combobox",
+  "slider",
+  "switch",
+]);
+
+function buildAnnotationsFromRefs(refs: Map<string, RefTarget>) {
+  const out: Array<{ label: string; x: number; y: number; width: number; height: number }> = [];
+  for (const item of refs.values()) {
+    if (!item.bounds || item.bounds.width < 4 || item.bounds.height < 4) continue;
+    const roleLower = item.role.toLowerCase();
+    if (item.actions.length > 0 || INTERACTIVE_ROLES.has(roleLower)) {
+      out.push({
+        label: item.ref,
+        x: item.bounds.x,
+        y: item.bounds.y,
+        width: item.bounds.width,
+        height: item.bounds.height,
+      });
+    }
+  }
+  return out;
+}

@@ -1,0 +1,665 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { AXDiffStore, normalizeCDPAXTree, type CDPAXNode } from "../core/ax-diff.js";
+import { assertSafeBrowserUrl } from "../core/safety.js";
+import type { ChromeTabInfo, ImageOutput, RefTarget } from "../types.js";
+import { DirectCdpClient, type LogEntry } from "./cdp-client.js";
+import { ChromeRelayServer } from "./relay-server.js";
+
+interface ClaimedTabHandle {
+  tabKey: string;
+  mode: "extension" | "cdp";
+  tabId: number;
+  cdpTargetId?: string;
+  windowId: number;
+  snapshotId?: string;
+  refs: Map<string, RefTarget>;
+}
+
+const KEY_CODE_MAP: Record<string, { key: string; code: string; keyCode: number }> = {
+  return: { key: "Enter", code: "Enter", keyCode: 13 },
+  enter: { key: "Enter", code: "Enter", keyCode: 13 },
+  tab: { key: "Tab", code: "Tab", keyCode: 9 },
+  escape: { key: "Escape", code: "Escape", keyCode: 27 },
+  esc: { key: "Escape", code: "Escape", keyCode: 27 },
+  backspace: { key: "Backspace", code: "Backspace", keyCode: 8 },
+  delete: { key: "Delete", code: "Delete", keyCode: 46 },
+  space: { key: " ", code: "Space", keyCode: 32 },
+  up: { key: "ArrowUp", code: "ArrowUp", keyCode: 38 },
+  down: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
+  left: { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
+  right: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
+  home: { key: "Home", code: "Home", keyCode: 36 },
+  end: { key: "End", code: "End", keyCode: 35 },
+  page_up: { key: "PageUp", code: "PageUp", keyCode: 33 },
+  page_down: { key: "PageDown", code: "PageDown", keyCode: 34 },
+};
+
+function persistBrowserScreenshot(base64: string): string {
+  const dir = path.join(os.homedir(), ".cache", "agy-computer-use", "screenshots");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const filePath = path.join(dir, `chrome-${Date.now()}-${crypto.randomBytes(3).toString("hex")}.jpg`);
+  fs.writeFileSync(filePath, Buffer.from(base64, "base64"), { mode: 0o600 });
+  return filePath;
+}
+
+export class ChromeBrowserClient {
+  private readonly claimed = new Map<string, ClaimedTabHandle>();
+  private readonly cdpTargetIdToNumeric = new Map<string, number>();
+  private readonly numericToCdpTargetId = new Map<number, string>();
+  private nextSyntheticTabId = 100_000;
+
+  constructor(
+    private readonly relay: ChromeRelayServer,
+    private readonly cdp: DirectCdpClient,
+    private readonly axDiff: AXDiffStore,
+    private readonly onImage?: (img: ImageOutput) => void
+  ) {
+    this.relay.onEvent((event, data) => {
+      if ((event === "tabDetached" || event === "tabClosed") && data && typeof data === "object") {
+        const tid = (data as { tabId?: number }).tabId;
+        if (typeof tid === "number") {
+          const key = `ext:${tid}`;
+          this.claimed.delete(key);
+          this.axDiff.clear(`tab:${key}`);
+        }
+      }
+    });
+  }
+
+  async getStatus() {
+    const relayStatus = this.relay.getStatus();
+    const cdpAvailable = relayStatus.extensionConnected ? false : await this.cdp.isAvailable();
+    const backend: "extension" | "cdp" | "disconnected" = relayStatus.extensionConnected
+      ? "extension"
+      : cdpAvailable
+        ? "cdp"
+        : "disconnected";
+
+    return {
+      backend,
+      relay: relayStatus,
+      cdpAvailable,
+      claimedTabs: [...this.claimed.values()].map((c) => ({
+        mode: c.mode,
+        tabId: c.tabId,
+        windowId: c.windowId,
+      })),
+    };
+  }
+
+  private async resolveBackend(): Promise<"extension" | "cdp"> {
+    if (this.relay.isConnected()) return "extension";
+    if (await this.cdp.isAvailable()) return "cdp";
+    const status = this.relay.getStatus();
+    throw new Error(
+      `No Chrome backend connected. Either connect the 'AGY Chrome Bridge' extension to ws://127.0.0.1:${status.port}/ext, or start Chrome with --remote-debugging-port=9222.`
+    );
+  }
+
+  private async sendCdp(handle: ClaimedTabHandle, method: string, params: Record<string, unknown> = {}) {
+    if (handle.mode === "extension") {
+      return await this.relay.callExtension("cdp", {
+        tabId: handle.tabId,
+        method,
+        params,
+      });
+    }
+    if (!handle.cdpTargetId) {
+      throw new Error(`Missing CDP targetId for tab ${handle.tabId}`);
+    }
+    return await this.cdp.send(handle.cdpTargetId, method, params);
+  }
+
+  private wrapTab(handle: ClaimedTabHandle) {
+    const self = this;
+
+    const resolveDomBoxCenter = async (ref: string) => {
+      const target = handle.refs.get(ref);
+      if (!target) {
+        throw new Error(
+          `Unknown ref '${ref}' on Chrome tab ${handle.tabId}. Call tab.ax.snapshot() first.`
+        );
+      }
+      if (!target.backendDOMNodeId) {
+        throw new Error(`Ref '${ref}' has no backendDOMNodeId for DOM coordinate lookup.`);
+      }
+      await self
+        .sendCdp(handle, "DOM.scrollIntoViewIfNeeded", {
+          backendNodeId: target.backendDOMNodeId,
+        })
+        .catch(() => {});
+
+      const box = (await self.sendCdp(handle, "DOM.getBoxModel", {
+        backendNodeId: target.backendDOMNodeId,
+      })) as { model?: { content?: number[] } };
+
+      const quad = box.model?.content;
+      if (!quad || quad.length < 8) {
+        throw new Error(`Element '${ref}' is not visible or has no box model.`);
+      }
+      const xs = [quad[0], quad[2], quad[4], quad[6]];
+      const ys = [quad[1], quad[3], quad[5], quad[7]];
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      return { cx, cy, target };
+    };
+
+    const dispatchMouse = async (x: number, y: number, button = "left", count = 1, modifiers = 0) => {
+      await self.sendCdp(handle, "Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x,
+        y,
+        modifiers,
+      });
+      for (let i = 1; i <= count; i += 1) {
+        await self.sendCdp(handle, "Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x,
+          y,
+          button,
+          clickCount: i,
+          modifiers,
+        });
+        await self.sendCdp(handle, "Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x,
+          y,
+          button,
+          clickCount: i,
+          modifiers,
+        });
+      }
+    };
+
+    const tabApi = {
+      id: handle.tabId,
+      windowId: handle.windowId,
+      mode: handle.mode,
+
+      goto: async (url: string) => {
+        assertSafeBrowserUrl(url);
+        return await self.sendCdp(handle, "Page.navigate", { url });
+      },
+
+      back: async () => {
+        const hist = (await self.sendCdp(handle, "Page.getNavigationHistory")) as {
+          currentIndex: number;
+          entries: Array<{ id: number }>;
+        };
+        if (hist.currentIndex > 0) {
+          await self.sendCdp(handle, "Page.navigateToHistoryEntry", {
+            entryId: hist.entries[hist.currentIndex - 1].id,
+          });
+        }
+      },
+
+      forward: async () => {
+        const hist = (await self.sendCdp(handle, "Page.getNavigationHistory")) as {
+          currentIndex: number;
+          entries: Array<{ id: number }>;
+        };
+        if (hist.currentIndex + 1 < hist.entries.length) {
+          await self.sendCdp(handle, "Page.navigateToHistoryEntry", {
+            entryId: hist.entries[hist.currentIndex + 1].id,
+          });
+        }
+      },
+
+      reload: async (ignoreCache = false) => {
+        return await self.sendCdp(handle, "Page.reload", { ignoreCache });
+      },
+
+      eval: async <T = unknown>(expression: string): Promise<T> => {
+        const res = (await self.sendCdp(handle, "Runtime.evaluate", {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+        })) as {
+          result?: { value?: T; description?: string };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        };
+        if (res.exceptionDetails) {
+          throw new Error(
+            res.exceptionDetails.exception?.description ??
+              res.exceptionDetails.text ??
+              "Page evaluation failed"
+          );
+        }
+        return res.result?.value as T;
+      },
+
+      screenshot: async (opts: { fullPage?: boolean; quality?: number; emit?: boolean } = {}) => {
+        const res = (await self.sendCdp(handle, "Page.captureScreenshot", {
+          format: "jpeg",
+          quality: opts.quality ?? 82,
+          captureBeyondViewport: opts.fullPage ?? false,
+        })) as { data: string };
+        const filepath = persistBrowserScreenshot(res.data);
+        const out = {
+          filepath,
+          mimeType: "image/jpeg",
+          base64: res.data,
+        };
+        if (opts.emit !== false) {
+          self.onImage?.({
+            base64: out.base64,
+            mimeType: out.mimeType,
+            filepath: out.filepath,
+            label: `Chrome tab ${handle.tabId}`,
+          });
+        }
+        return out;
+      },
+
+      zoom: async (rect: { x: number; y: number; width: number; height: number; scale?: number; emit?: boolean }) => {
+        const res = (await self.sendCdp(handle, "Page.captureScreenshot", {
+          format: "jpeg",
+          quality: 92,
+          clip: {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            scale: rect.scale ?? 2,
+          },
+        })) as { data: string };
+        const filepath = persistBrowserScreenshot(res.data);
+        const out = {
+          filepath,
+          mimeType: "image/jpeg",
+          base64: res.data,
+        };
+        if (rect.emit !== false) {
+          self.onImage?.({
+            base64: out.base64,
+            mimeType: out.mimeType,
+            filepath: out.filepath,
+            label: `Chrome zoom tab ${handle.tabId}`,
+          });
+        }
+        return out;
+      },
+
+      logs: async (): Promise<LogEntry[]> => {
+        if (handle.mode === "extension") {
+          return await self.relay.callExtension<LogEntry[]>("getLogs", { tabId: handle.tabId });
+        }
+        return handle.cdpTargetId ? self.cdp.getLogs(handle.cdpTargetId) : [];
+      },
+
+      release: async () => {
+        if (handle.mode === "extension") {
+          await self.relay.callExtension("releaseTab", { tabId: handle.tabId }).catch(() => {});
+        } else if (handle.cdpTargetId) {
+          self.cdp.detach(handle.cdpTargetId);
+        }
+        self.claimed.delete(handle.tabKey);
+        self.axDiff.clear(`tab:${handle.tabKey}`);
+      },
+
+      close: async () => {
+        if (handle.mode === "extension") {
+          await self.relay.callExtension("closeTab", { tabId: handle.tabId });
+        } else if (handle.cdpTargetId) {
+          await self.cdp.closePage(handle.cdpTargetId);
+        }
+        self.claimed.delete(handle.tabKey);
+        self.axDiff.clear(`tab:${handle.tabKey}`);
+      },
+
+      ax: {
+        snapshot: async (opts: { disableDiff?: boolean; query?: string; includeScreenshot?: boolean } = {}) => {
+          const [meta, treeRes] = await Promise.all([
+            tabApi.eval<{ title: string; url: string }>(
+              "({ title: document.title, url: location.href })"
+            ),
+            self.sendCdp(handle, "Accessibility.getFullAXTree") as Promise<{ nodes?: CDPAXNode[] }>,
+          ]);
+          const snapshotId = `web_${crypto.randomBytes(5).toString("hex")}`;
+          const normalized = normalizeCDPAXTree(treeRes.nodes ?? []);
+          const header = `[Chrome Tab ${handle.tabId} | ${JSON.stringify(meta.title)} | ${meta.url} | ${snapshotId}]`;
+          const formatted = self.axDiff.format({
+            targetKey: `tab:${handle.tabKey}`,
+            snapshotId,
+            header,
+            root: normalized,
+            disableDiff: opts.disableDiff,
+            query: opts.query,
+          });
+          handle.snapshotId = snapshotId;
+          handle.refs = formatted.refs;
+
+          let screenshot: { filepath: string; mimeType: string; base64: string } | undefined;
+          if (opts.includeScreenshot) {
+            screenshot = await tabApi.screenshot({ emit: true });
+          }
+
+          return {
+            snapshotId,
+            title: meta.title,
+            url: meta.url,
+            text: formatted.text,
+            isDiff: formatted.isDiff,
+            screenshot,
+          };
+        },
+
+        click: async (
+          ref: string,
+          opts: { button?: "left" | "right" | "middle"; clickCount?: number; key?: string } = {}
+        ) => {
+          const { cx, cy } = await resolveDomBoxCenter(ref);
+          const modifiers = parseCdpModifiers(opts.key);
+          await dispatchMouse(cx, cy, opts.button ?? "left", opts.clickCount ?? 1, modifiers);
+          return { clicked: ref, x: Math.round(cx), y: Math.round(cy) };
+        },
+
+        setValue: async (ref: string, value: string) => {
+          const target = handle.refs.get(ref);
+          if (!target?.backendDOMNodeId) {
+            throw new Error(`Unknown or non-DOM ref '${ref}'. Call tab.ax.snapshot() first.`);
+          }
+          await self.sendCdp(handle, "DOM.focus", { backendNodeId: target.backendDOMNodeId });
+          const resolved = (await self.sendCdp(handle, "DOM.resolveNode", {
+            backendNodeId: target.backendDOMNodeId,
+          })) as { object?: { objectId?: string } };
+          const objectId = resolved.object?.objectId;
+          if (!objectId) {
+            throw new Error(`Could not resolve DOM node for '${ref}'.`);
+          }
+          await self.sendCdp(handle, "Runtime.callFunctionOn", {
+            objectId,
+            arguments: [{ value }],
+            functionDeclaration: `function(val) {
+              this.focus();
+              if ("value" in this) {
+                const proto = Object.getPrototypeOf(this);
+                const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+                if (desc && desc.set) { desc.set.call(this, val); } else { this.value = val; }
+              } else if (this.isContentEditable) {
+                this.textContent = val;
+              }
+              this.dispatchEvent(new Event("input", { bubbles: true }));
+              this.dispatchEvent(new Event("change", { bubbles: true }));
+            }`,
+          });
+          return { ref, valueLength: value.length };
+        },
+
+        typeText: async (ref: string | null, text: string) => {
+          if (ref) {
+            const target = handle.refs.get(ref);
+            if (!target?.backendDOMNodeId) {
+              throw new Error(`Unknown or non-DOM ref '${ref}'. Call tab.ax.snapshot() first.`);
+            }
+            await self.sendCdp(handle, "DOM.focus", { backendNodeId: target.backendDOMNodeId });
+          }
+          await self.sendCdp(handle, "Input.insertText", { text });
+          return { typed: text.length };
+        },
+
+        pressKey: async (ref: string | null, chord: string) => {
+          if (ref) {
+            const target = handle.refs.get(ref);
+            if (target?.backendDOMNodeId) {
+              await self.sendCdp(handle, "DOM.focus", { backendNodeId: target.backendDOMNodeId });
+            }
+          }
+          const { key, code, keyCode, modifiers } = parseCdpKeyChord(chord);
+          await self.sendCdp(handle, "Input.dispatchKeyEvent", {
+            type: "keyDown",
+            key,
+            code,
+            windowsVirtualKeyCode: keyCode,
+            nativeVirtualKeyCode: keyCode,
+            modifiers,
+          });
+          await self.sendCdp(handle, "Input.dispatchKeyEvent", {
+            type: "keyUp",
+            key,
+            code,
+            windowsVirtualKeyCode: keyCode,
+            nativeVirtualKeyCode: keyCode,
+            modifiers,
+          });
+          return { pressed: chord };
+        },
+
+        scroll: async (
+          target: string | [number, number],
+          directionOrDelta: "up" | "down" | "left" | "right" | { deltaX?: number; deltaY?: number },
+          amount = 400
+        ) => {
+          let x = 320;
+          let y = 320;
+          if (Array.isArray(target)) {
+            [x, y] = target;
+          } else {
+            const box = await resolveDomBoxCenter(target);
+            x = box.cx;
+            y = box.cy;
+          }
+
+          let deltaX = 0;
+          let deltaY = 0;
+          if (typeof directionOrDelta === "string") {
+            if (directionOrDelta === "down") deltaY = amount;
+            if (directionOrDelta === "up") deltaY = -amount;
+            if (directionOrDelta === "right") deltaX = amount;
+            if (directionOrDelta === "left") deltaX = -amount;
+          } else {
+            deltaX = directionOrDelta.deltaX ?? 0;
+            deltaY = directionOrDelta.deltaY ?? 0;
+          }
+
+          await self.sendCdp(handle, "Input.dispatchMouseEvent", {
+            type: "mouseWheel",
+            x,
+            y,
+            deltaX,
+            deltaY,
+          });
+          return { x: Math.round(x), y: Math.round(y), deltaX, deltaY };
+        },
+      },
+    };
+
+    return tabApi;
+  }
+
+  createReplApi() {
+    const openTabs = async (): Promise<ChromeTabInfo[]> => {
+      const mode = await this.resolveBackend();
+      if (mode === "extension") {
+        return await this.relay.callExtension<ChromeTabInfo[]>("openTabs");
+      }
+      const pages = await this.cdp.listPages();
+      return pages.map((p) => {
+        let numId = this.cdpTargetIdToNumeric.get(p.id);
+        if (numId === undefined) {
+          numId = this.nextSyntheticTabId++;
+          this.cdpTargetIdToNumeric.set(p.id, numId);
+          this.numericToCdpTargetId.set(numId, p.id);
+        }
+        return {
+          tabId: numId,
+          windowId: 1,
+          title: p.title,
+          url: p.url,
+          active: false,
+          claimed: this.claimed.has(`cdp:${numId}`),
+        };
+      });
+    };
+
+    const claimTab = async (tabSpec: { tabId: number; url: string; title: string }) => {
+      if (!tabSpec || typeof tabSpec.tabId !== "number" || typeof tabSpec.url !== "string" || typeof tabSpec.title !== "string") {
+        throw new Error("claimTab requires exact { tabId, url, title } snapshot from chrome.user.openTabs().");
+      }
+      assertSafeBrowserUrl(tabSpec.url);
+
+      const mode = await this.resolveBackend();
+      const liveTabs = await openTabs();
+      const match = liveTabs.find((t) => t.tabId === tabSpec.tabId);
+      if (!match) {
+        throw new Error(
+          `Fail-closed claimTab rejected: tabId ${tabSpec.tabId} no longer exists in openTabs().`
+        );
+      }
+      if (match.url !== tabSpec.url || match.title !== tabSpec.title) {
+        throw new Error(
+          `Fail-closed claimTab rejected: tab ${tabSpec.tabId} drifted (expected title=${JSON.stringify(tabSpec.title)} url=${tabSpec.url}, actual title=${JSON.stringify(match.title)} url=${match.url}).`
+        );
+      }
+
+      if (mode === "extension") {
+        await this.relay.callExtension("claimTab", {
+          tabId: tabSpec.tabId,
+          expectedUrl: tabSpec.url,
+          expectedTitle: tabSpec.title,
+        });
+        const key = `ext:${tabSpec.tabId}`;
+        const handle: ClaimedTabHandle = {
+          tabKey: key,
+          mode: "extension",
+          tabId: tabSpec.tabId,
+          windowId: match.windowId,
+          refs: new Map(),
+        };
+        this.claimed.set(key, handle);
+        return this.wrapTab(handle);
+      }
+
+      const targetId = this.numericToCdpTargetId.get(tabSpec.tabId);
+      if (!targetId) {
+        throw new Error(`Internal CDP target mapping missing for tabId ${tabSpec.tabId}`);
+      }
+      await this.cdp.attach(targetId);
+      const key = `cdp:${tabSpec.tabId}`;
+      const handle: ClaimedTabHandle = {
+        tabKey: key,
+        mode: "cdp",
+        tabId: tabSpec.tabId,
+        cdpTargetId: targetId,
+        windowId: 1,
+        refs: new Map(),
+      };
+      this.claimed.set(key, handle);
+      return this.wrapTab(handle);
+    };
+
+    const newTab = async (url = "about:blank") => {
+      if (url !== "about:blank") {
+        assertSafeBrowserUrl(url);
+      }
+      const mode = await this.resolveBackend();
+      if (mode === "extension") {
+        const created = await this.relay.callExtension<ChromeTabInfo>("newTab", { url });
+        const key = `ext:${created.tabId}`;
+        const handle: ClaimedTabHandle = {
+          tabKey: key,
+          mode: "extension",
+          tabId: created.tabId,
+          windowId: created.windowId,
+          refs: new Map(),
+        };
+        this.claimed.set(key, handle);
+        return this.wrapTab(handle);
+      }
+
+      const target = await this.cdp.newPage(url);
+      const numId = this.nextSyntheticTabId++;
+      this.cdpTargetIdToNumeric.set(target.id, numId);
+      this.numericToCdpTargetId.set(numId, target.id);
+      await this.cdp.attach(target.id);
+      const key = `cdp:${numId}`;
+      const handle: ClaimedTabHandle = {
+        tabKey: key,
+        mode: "cdp",
+        tabId: numId,
+        cdpTargetId: target.id,
+        windowId: 1,
+        refs: new Map(),
+      };
+      this.claimed.set(key, handle);
+      return this.wrapTab(handle);
+    };
+
+    return {
+      status: () => this.getStatus(),
+      user: {
+        openTabs,
+        claimTab,
+      },
+      tabs: {
+        new: newTab,
+        list: () => [...this.claimed.values()].map((h) => this.wrapTab(h)),
+        get: (tabId: number) => {
+          const h = this.claimed.get(`ext:${tabId}`) ?? this.claimed.get(`cdp:${tabId}`);
+          return h ? this.wrapTab(h) : null;
+        },
+        releaseAll: () => this.endTurn(true),
+      },
+    };
+  }
+
+  async endTurn(releaseTabs = false): Promise<void> {
+    if (this.relay.isConnected()) {
+      await this.relay
+        .callExtension(releaseTabs ? "releaseAll" : "endTurn")
+        .catch(() => {});
+    }
+    if (releaseTabs) {
+      this.cdp.detachAll();
+      const keys = [...this.claimed.keys()];
+      this.claimed.clear();
+      for (const key of keys) {
+        this.axDiff.clear(`tab:${key}`);
+      }
+    }
+  }
+}
+
+function parseCdpModifiers(chord?: string): number {
+  if (!chord) return 0;
+  let mask = 0;
+  for (const part of chord.split("+").map((s) => s.trim().toLowerCase())) {
+    if (part === "alt" || part === "option") mask |= 1;
+    if (part === "ctrl" || part === "control") mask |= 2;
+    if (part === "meta" || part === "cmd" || part === "command" || part === "super") mask |= 4;
+    if (part === "shift") mask |= 8;
+  }
+  return mask;
+}
+
+function parseCdpKeyChord(chord: string): { key: string; code: string; keyCode: number; modifiers: number } {
+  const parts = chord
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let modifiers = 0;
+  let primary = "";
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (lower === "alt" || lower === "option") modifiers |= 1;
+    else if (lower === "ctrl" || lower === "control") modifiers |= 2;
+    else if (lower === "meta" || lower === "cmd" || lower === "command" || lower === "super") modifiers |= 4;
+    else if (lower === "shift") modifiers |= 8;
+    else primary = part;
+  }
+
+  const lowerPrimary = primary.toLowerCase();
+  if (KEY_CODE_MAP[lowerPrimary]) {
+    return { ...KEY_CODE_MAP[lowerPrimary], modifiers };
+  }
+  if (primary.length === 1) {
+    const upper = primary.toUpperCase();
+    const charCode = upper.charCodeAt(0);
+    const code = /[A-Z]/.test(upper) ? `Key${upper}` : /[0-9]/.test(upper) ? `Digit${upper}` : primary;
+    return { key: primary, code, keyCode: charCode, modifiers };
+  }
+  return { key: primary, code: primary, keyCode: 0, modifiers };
+}

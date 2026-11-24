@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-tests/
+native/macos-bridge/.build/
+*.log
+.DS_Store
+pairing.json
+*.sock
+.env
+.env.*
+coverage/

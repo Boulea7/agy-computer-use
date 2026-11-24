@@ -1,0 +1,11 @@
+{
+  "agy-cua-turn-cleanup": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./hooks/on-stop.sh",
+        "timeout": 5
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "AGY Chrome Bridge",
+  "version": "0.1.0",
+  "description": "Connect your real Chrome tabs safely to Google AntiGravity Computer Use (local 127.0.0.1 pairing + chrome.debugger CDP relay).",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "tabGroups",
+    "scripting",
+    "alarms",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "AGY Chrome Bridge",
+    "default_popup": "popup.html"
+  }
+}

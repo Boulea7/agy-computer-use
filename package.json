@@ -1,0 +1,35 @@
+{
+  "name": "agy-computer-use",
+  "version": "0.1.0",
+  "description": "Clean-room macOS Computer Use + Chrome Extension bridge deeply adapted for Google AntiGravity (persistent JS REPL + AX Diff + ScreenCaptureKit/SoM/Zoom)",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "agy-cua-mcp": "dist/index.js",
+    "agy-cua-doctor": "dist/cli/doctor.js"
+  },
+  "scripts": {
+    "build:native": "bash scripts/build-native.sh",
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "npm run build:native && npm run build:ts",
+    "test": "node --test dist-tests/tests/*.test.js",
+    "test:ts": "tsc -p tsconfig.test.json && node --test dist-tests/tests/*.test.js",
+    "doctor": "node dist/cli/doctor.js",
+    "install:agy": "node scripts/install-antigravity-plugin.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "acorn": "^8.14.0",
+    "ws": "^8.18.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.14",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}

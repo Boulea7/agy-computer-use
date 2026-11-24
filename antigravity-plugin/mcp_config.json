@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agy_cua": {
+      "command": "node",
+      "args": [
+        "./dist/index.js"
+      ]
+    }
+  }
+}

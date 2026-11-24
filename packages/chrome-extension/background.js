@@ -1,0 +1,458 @@
+const DEFAULT_PORT = 18792;
+const KEEPALIVE_ALARM = "agy-chrome-keepalive";
+const MAX_LOGS_PER_TAB = 100;
+
+const BLOCKED_PREFIXES = [
+  "chrome://",
+  "chrome-extension://",
+  "devtools://",
+  "edge://",
+  "brave://",
+  "opera://",
+  "vivaldi://",
+  "about:",
+  "view-source:",
+  "javascript:",
+];
+
+/** @type {WebSocket | null} */
+let ws = null;
+let connectionState = "disconnected";
+let lastError = "";
+let reconnectDelayMs = 1500;
+let reconnectTimer = null;
+let pingTimer = null;
+
+/** @type {Map<number, { url: string; title: string; logs: Array<{ ts: string; source: string; level: string; text: string }> }>} */
+const claimedTabs = new Map();
+
+function isBlockedUrl(url) {
+  if (!url || typeof url !== "string") return true;
+  const lower = url.trim().toLowerCase();
+  if (lower === "about:blank") return false;
+  return BLOCKED_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+async function getConfig() {
+  const stored = await chrome.storage.local.get({ port: DEFAULT_PORT, token: "" });
+  return {
+    port: Number(stored.port) || DEFAULT_PORT,
+    token: typeof stored.token === "string" ? stored.token.trim() : "",
+  };
+}
+
+async function updateBadge() {
+  const count = claimedTabs.size;
+  if (count > 0) {
+    await chrome.action.setBadgeText({ text: String(count) });
+    await chrome.action.setBadgeBackgroundColor({ color: "#2563EB" });
+  } else if (connectionState === "connected") {
+    await chrome.action.setBadgeText({ text: "ON" });
+    await chrome.action.setBadgeBackgroundColor({ color: "#16A34A" });
+  } else {
+    await chrome.action.setBadgeText({ text: "" });
+  }
+}
+
+function pushTabLog(tabId, entry) {
+  const state = claimedTabs.get(tabId);
+  if (!state) return;
+  state.logs.push(entry);
+  if (state.logs.length > MAX_LOGS_PER_TAB) {
+    state.logs.shift();
+  }
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  const delay = reconnectDelayMs;
+  reconnectDelayMs = Math.min(reconnectDelayMs * 1.6, 15000);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void connect();
+  }, delay);
+}
+
+async function connect() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+
+  const { port, token } = await getConfig();
+  if (!token) {
+    connectionState = "missing_token";
+    lastError = "Set pairing token from ~/.config/agy-computer-use/pairing.json";
+    await updateBadge();
+    return;
+  }
+
+  connectionState = "connecting";
+  lastError = "";
+  const url = `ws://127.0.0.1:${port}/ext?token=${encodeURIComponent(token)}`;
+
+  try {
+    const socket = new WebSocket(url);
+    ws = socket;
+
+    socket.addEventListener("open", async () => {
+      if (ws !== socket) return;
+      connectionState = "connected";
+      lastError = "";
+      reconnectDelayMs = 1500;
+      socket.send(
+        JSON.stringify({
+          type: "hello",
+          info: {
+            name: "AGY Chrome Bridge",
+            version: chrome.runtime.getManifest().version,
+            extensionId: chrome.runtime.id,
+          },
+        })
+      );
+
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+        }
+      }, 20000);
+
+      await updateBadge();
+    });
+
+    socket.addEventListener("message", (event) => {
+      void handleRelayMessage(socket, event.data);
+    });
+
+    socket.addEventListener("close", async (ev) => {
+      if (ws !== socket) return;
+      ws = null;
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      connectionState = "disconnected";
+      lastError = ev.reason || `Disconnected (code ${ev.code})`;
+      await updateBadge();
+      scheduleReconnect();
+    });
+
+    socket.addEventListener("error", () => {
+      lastError = `Failed to reach ws://127.0.0.1:${port}/ext`;
+    });
+  } catch (err) {
+    connectionState = "disconnected";
+    lastError = err instanceof Error ? err.message : String(err);
+    await updateBadge();
+    scheduleReconnect();
+  }
+}
+
+async function handleRelayMessage(socket, raw) {
+  let msg;
+  try {
+    msg = JSON.parse(String(raw));
+  } catch {
+    return;
+  }
+  if (msg.type !== "req" || !msg.id || !msg.method) return;
+
+  try {
+    const result = await dispatchRpc(msg.method, msg.params || {});
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "res", id: msg.id, ok: true, result }));
+    }
+  } catch (err) {
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send(
+        JSON.stringify({
+          type: "res",
+          id: msg.id,
+          ok: false,
+          error: {
+            code: err && err.code ? String(err.code) : "EXT_RPC_ERROR",
+            message: err instanceof Error ? err.message : String(err),
+          },
+        })
+      );
+    }
+  }
+}
+
+async function attachAndEnableDebugger(tabId, url, title) {
+  await chrome.debugger.attach({ tabId }, "1.3");
+  claimedTabs.set(tabId, { url: url || "", title: title || "", logs: [] });
+  const domains = ["Accessibility.enable", "DOM.enable", "Page.enable", "Runtime.enable", "Log.enable", "Network.enable"];
+  for (const method of domains) {
+    await chrome.debugger.sendCommand({ tabId }, method, {});
+  }
+  await updateBadge();
+}
+
+async function releaseTabInternal(tabId) {
+  if (claimedTabs.has(tabId)) {
+    claimedTabs.delete(tabId);
+    try {
+      await chrome.debugger.detach({ tabId });
+    } catch {
+      // Ignore if already detached or closed.
+    }
+    await updateBadge();
+  }
+}
+
+async function releaseAllInternal() {
+  const ids = [...claimedTabs.keys()];
+  for (const id of ids) {
+    await releaseTabInternal(id);
+  }
+}
+
+async function dispatchRpc(method, params) {
+  switch (method) {
+    case "ping":
+      return { pong: true, claimedCount: claimedTabs.size };
+
+    case "openTabs": {
+      const tabs = await chrome.tabs.query({});
+      return tabs
+        .filter((t) => typeof t.id === "number")
+        .map((t) => ({
+          tabId: t.id,
+          windowId: t.windowId,
+          title: t.title || "",
+          url: t.url || "",
+          active: Boolean(t.active),
+          groupId: t.groupId,
+          claimed: claimedTabs.has(t.id),
+        }));
+    }
+
+    case "claimTab": {
+      const { tabId, expectedUrl, expectedTitle } = params;
+      if (typeof tabId !== "number") {
+        throw Object.assign(new Error("tabId is required"), { code: "INVALID_PARAMS" });
+      }
+      const tab = await chrome.tabs.get(tabId);
+      if (!tab || typeof tab.id !== "number") {
+        throw Object.assign(new Error(`Tab ${tabId} not found`), { code: "TAB_NOT_FOUND" });
+      }
+      if (isBlockedUrl(tab.url || "")) {
+        throw Object.assign(new Error(`URL scheme not permitted: ${tab.url}`), { code: "BLOCKED_URL" });
+      }
+      if (typeof expectedUrl === "string" && tab.url !== expectedUrl) {
+        throw Object.assign(
+          new Error(`Fail-closed URL mismatch for tab ${tabId}: expected '${expectedUrl}', got '${tab.url}'`),
+          { code: "TAB_CLAIM_MISMATCH" }
+        );
+      }
+      if (typeof expectedTitle === "string" && tab.title !== expectedTitle) {
+        throw Object.assign(
+          new Error(`Fail-closed title mismatch for tab ${tabId}: expected '${expectedTitle}', got '${tab.title}'`),
+          { code: "TAB_CLAIM_MISMATCH" }
+        );
+      }
+      if (!claimedTabs.has(tabId)) {
+        await attachAndEnableDebugger(tabId, tab.url, tab.title);
+      }
+      await chrome.action.setBadgeText({ text: "RUN" });
+      await chrome.action.setBadgeBackgroundColor({ color: "#D97706" });
+      return { tabId, windowId: tab.windowId, title: tab.title || "", url: tab.url || "" };
+    }
+
+    case "newTab": {
+      const targetUrl = typeof params.url === "string" && params.url ? params.url : "about:blank";
+      if (isBlockedUrl(targetUrl)) {
+        throw Object.assign(new Error(`Blocked URL: ${targetUrl}`), { code: "BLOCKED_URL" });
+      }
+      const created = await chrome.tabs.create({ url: targetUrl, active: true });
+      if (typeof created.id !== "number") {
+        throw new Error("Failed to create Chrome tab");
+      }
+      try {
+        const groups = await chrome.tabGroups.query({ title: "AGY" });
+        const existingGroup = groups.find((g) => g.windowId === created.windowId);
+        if (existingGroup) {
+          await chrome.tabs.group({ tabIds: [created.id], groupId: existingGroup.id });
+        } else {
+          const gid = await chrome.tabs.group({ tabIds: [created.id] });
+          await chrome.tabGroups.update(gid, { title: "AGY", color: "blue" });
+        }
+      } catch {
+        // Tab grouping is best-effort across Chromium derivatives.
+      }
+      await attachAndEnableDebugger(created.id, created.url || targetUrl, created.title || "");
+      return {
+        tabId: created.id,
+        windowId: created.windowId,
+        title: created.title || "",
+        url: created.url || targetUrl,
+      };
+    }
+
+    case "cdp": {
+      const { tabId, method: cdpMethod, params: cdpParams } = params;
+      if (typeof tabId !== "number" || !claimedTabs.has(tabId)) {
+        throw Object.assign(new Error(`Tab ${tabId} is not claimed`), { code: "TAB_NOT_CLAIMED" });
+      }
+      await chrome.action.setBadgeText({ text: "RUN" });
+      await chrome.action.setBadgeBackgroundColor({ color: "#D97706" });
+      return await chrome.debugger.sendCommand({ tabId }, cdpMethod, cdpParams || {});
+    }
+
+    case "getLogs": {
+      const state = claimedTabs.get(params.tabId);
+      return state ? [...state.logs] : [];
+    }
+
+    case "releaseTab": {
+      await releaseTabInternal(params.tabId);
+      return { released: true };
+    }
+
+    case "releaseAll": {
+      await releaseAllInternal();
+      return { releasedAll: true };
+    }
+
+    case "endTurn": {
+      await updateBadge();
+      return { ok: true };
+    }
+
+    case "closeTab": {
+      const tid = params.tabId;
+      await releaseTabInternal(tid);
+      await chrome.tabs.remove(tid);
+      return { closed: true };
+    }
+
+    default:
+      throw Object.assign(new Error(`Unknown extension RPC method '${method}'`), { code: "UNKNOWN_METHOD" });
+  }
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (typeof source.tabId !== "number") return;
+  if (method === "Runtime.consoleAPICalled" && params) {
+    const args = Array.isArray(params.args) ? params.args : [];
+    const text = args.map((a) => (a.value !== undefined ? String(a.value) : a.description || "")).join(" ");
+    pushTabLog(source.tabId, {
+      ts: new Date().toISOString(),
+      source: "console",
+      level: String(params.type || "log"),
+      text,
+    });
+  } else if (method === "Log.entryAdded" && params && params.entry) {
+    pushTabLog(source.tabId, {
+      ts: new Date().toISOString(),
+      source: "log",
+      level: String(params.entry.level || "info"),
+      text: String(params.entry.text || ""),
+    });
+  } else if (method === "Network.loadingFailed" && params) {
+    pushTabLog(source.tabId, {
+      ts: new Date().toISOString(),
+      source: "network",
+      level: "error",
+      text: `Network loadingFailed: ${String(params.errorText || "unknown")}`,
+    });
+  }
+});
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  if (typeof source.tabId !== "number") return;
+  if (claimedTabs.delete(source.tabId)) {
+    void updateBadge();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "event", event: "tabDetached", data: { tabId: source.tabId, reason } }));
+    }
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (claimedTabs.delete(tabId)) {
+    void updateBadge();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "event", event: "tabClosed", data: { tabId } }));
+    }
+  }
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === KEEPALIVE_ALARM) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      void connect();
+    } else {
+      ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+    }
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  void (async () => {
+    if (!msg || typeof msg !== "object") {
+      sendResponse({ ok: false });
+      return;
+    }
+    if (msg.type === "getState") {
+      const cfg = await getConfig();
+      const tabs = [];
+      for (const [tabId, info] of claimedTabs.entries()) {
+        tabs.push({ tabId, url: info.url, title: info.title });
+      }
+      sendResponse({
+        ok: true,
+        connectionState,
+        lastError,
+        port: cfg.port,
+        hasToken: Boolean(cfg.token),
+        claimedTabs: tabs,
+      });
+      return;
+    }
+    if (msg.type === "saveConfig") {
+      await chrome.storage.local.set({
+        port: Number(msg.port) || DEFAULT_PORT,
+        token: typeof msg.token === "string" ? msg.token.trim() : "",
+      });
+      if (ws) {
+        try {
+          ws.close(1000, "Config updated");
+        } catch {
+          // Ignore.
+        }
+        ws = null;
+      }
+      reconnectDelayMs = 1500;
+      await connect();
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === "releaseAll") {
+      await releaseAllInternal();
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === "releaseTab") {
+      await releaseTabInternal(msg.tabId);
+      sendResponse({ ok: true });
+      return;
+    }
+    sendResponse({ ok: false });
+  })();
+  return true;
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.4 });
+  void connect();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.4 });
+  void connect();
+});
+
+void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.4 });
+void connect();

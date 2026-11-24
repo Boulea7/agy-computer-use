@@ -1,0 +1,20 @@
+{
+  "name": "agy-computer-use",
+  "displayName": "AGY Computer Use",
+  "description": "High-speed native macOS desktop & real Chrome automation via persistent JS REPL, AX tree incremental diffs, ScreenCaptureKit SoM annotations, and high-DPI Zoom.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Boulea7",
+    "url": "https://github.com/Boulea7"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Boulea7/agy-computer-use"
+  },
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Check Computer Use permissions and Chrome bridge status",
+    "Inspect the open macOS windows and summarize the active app UI",
+    "Claim my current Chrome tab and inspect interactive form elements"
+  ]
+}

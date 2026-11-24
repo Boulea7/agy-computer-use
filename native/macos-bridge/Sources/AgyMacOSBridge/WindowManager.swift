@@ -1,0 +1,198 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+enum WindowManager {
+    static func listWindows() -> [WindowInfo] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let rawList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+
+        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+        let runningApps = Dictionary(
+            uniqueKeysWithValues: NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) }
+        )
+
+        var windows: [WindowInfo] = []
+        for entry in rawList {
+            guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+            guard let winId = entry[kCGWindowNumber as String] as? Int else { continue }
+            guard let ownerPid = entry[kCGWindowOwnerPID as String] as? Int else { continue }
+            guard let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.width >= 20, bounds.height >= 20 else {
+                continue
+            }
+
+            let ownerName = (entry[kCGWindowOwnerName as String] as? String) ?? "Unknown"
+            let title = (entry[kCGWindowName as String] as? String) ?? ""
+            let app = runningApps[pid_t(ownerPid)]
+
+            windows.append(
+                WindowInfo(
+                    id: winId,
+                    title: title,
+                    ownerPid: ownerPid,
+                    ownerName: ownerName,
+                    bundleId: app?.bundleIdentifier,
+                    active: pid_t(ownerPid) == frontPid,
+                    bounds: RectInfo(
+                        x: Double(bounds.origin.x),
+                        y: Double(bounds.origin.y),
+                        width: Double(bounds.size.width),
+                        height: Double(bounds.size.height)
+                    )
+                )
+            )
+        }
+        return windows
+    }
+
+    static func getWindow(windowId: Int) throws -> WindowInfo {
+        if let found = listWindows().first(where: { $0.id == windowId }) {
+            return found
+        }
+        throw BridgeError(code: "WINDOW_NOT_FOUND", message: "Window id \(windowId) not found or not on screen.")
+    }
+
+    static func listApps() -> [AppInfo] {
+        let windows = listWindows()
+        let windowsByPid = Dictionary(grouping: windows, by: { pid_t($0.ownerPid) })
+        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+
+        return NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .map { app in
+                let pid = app.processIdentifier
+                return AppInfo(
+                    pid: Int(pid),
+                    name: app.localizedName ?? app.bundleIdentifier ?? "App(\(pid))",
+                    bundleId: app.bundleIdentifier,
+                    active: pid == frontPid,
+                    windows: windowsByPid[pid] ?? []
+                )
+            }
+            .sorted { a, b in
+                if a.active != b.active { return a.active }
+                if a.windows.count != b.windows.count { return a.windows.count > b.windows.count }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            }
+    }
+
+    static func launchApp(identifier: String) throws -> [String: Any] {
+        let workspace = NSWorkspace.shared
+        var appURL: URL?
+
+        if identifier.hasSuffix(".app"), FileManager.default.fileExists(atPath: identifier) {
+            appURL = URL(fileURLWithPath: identifier)
+        } else if let byBundle = workspace.urlForApplication(withBundleIdentifier: identifier) {
+            appURL = byBundle
+        } else {
+            let candidates = [
+                "/Applications",
+                "\(NSHomeDirectory())/Applications",
+                "/System/Applications",
+                "/System/Applications/Utilities"
+            ]
+            let targetLower = identifier.lowercased()
+            for dir in candidates {
+                guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
+                for item in items where item.hasSuffix(".app") {
+                    let base = String(item.dropLast(4)).lowercased()
+                    if base == targetLower || base.contains(targetLower) {
+                        appURL = URL(fileURLWithPath: dir).appendingPathComponent(item)
+                        break
+                    }
+                }
+                if appURL != nil { break }
+            }
+        }
+
+        guard let resolvedURL = appURL else {
+            throw BridgeError(code: "APP_NOT_FOUND", message: "Could not find macOS application matching '\(identifier)'.")
+        }
+
+        let sem = DispatchSemaphore(value: 0)
+        var launchedApp: NSRunningApplication?
+        var launchError: Error?
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+
+        workspace.openApplication(at: resolvedURL, configuration: config) { app, err in
+            launchedApp = app
+            launchError = err
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 10)
+
+        if let err = launchError {
+            throw BridgeError(code: "LAUNCH_FAILED", message: err.localizedDescription)
+        }
+
+        return [
+            "name": launchedApp?.localizedName ?? resolvedURL.deletingPathExtension().lastPathComponent,
+            "bundleId": launchedApp?.bundleIdentifier ?? "",
+            "pid": Int(launchedApp?.processIdentifier ?? 0),
+            "path": resolvedURL.path
+        ]
+    }
+
+    static func findAXWindow(for win: WindowInfo) throws -> AXUIElement {
+        try Permissions.requireAccessibility()
+        let appEl = AXUIElementCreateApplication(pid_t(win.ownerPid))
+        var value: AnyObject?
+        let err = AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &value)
+        guard err == .success, let axWindows = value as? [AXUIElement], !axWindows.isEmpty else {
+            throw BridgeError(
+                code: "AX_WINDOWS_UNAVAILABLE",
+                message: "Application '\(win.ownerName)' (pid \(win.ownerPid)) exposed no AX windows (err=\(err.rawValue))."
+            )
+        }
+
+        var bestMatch: AXUIElement?
+        var bestScore = Double.greatestFiniteMagnitude
+
+        for candidate in axWindows {
+            let pos = AXHelpers.pointAttribute(candidate, kAXPositionAttribute)
+            let size = AXHelpers.sizeAttribute(candidate, kAXSizeAttribute)
+            let title = AXHelpers.stringAttribute(candidate, kAXTitleAttribute) ?? ""
+
+            var score = 0.0
+            if let pos, let size {
+                score += abs(Double(pos.x) - win.bounds.x)
+                score += abs(Double(pos.y) - win.bounds.y)
+                score += abs(Double(size.width) - win.bounds.width)
+                score += abs(Double(size.height) - win.bounds.height)
+            } else {
+                score += 5000.0
+            }
+
+            if !win.title.isEmpty && title == win.title {
+                score -= 50.0
+            } else if !win.title.isEmpty && title != win.title {
+                score += 200.0
+            }
+
+            if score < bestScore {
+                bestScore = score
+                bestMatch = candidate
+            }
+        }
+
+        return bestMatch ?? axWindows[0]
+    }
+
+    static func activateWindow(windowId: Int) throws -> WindowInfo {
+        let win = try getWindow(windowId: windowId)
+        if let app = NSRunningApplication(processIdentifier: pid_t(win.ownerPid)) {
+            app.activate(options: [.activateAllWindows])
+        }
+        if let axWin = try? findAXWindow(for: win) {
+            AXUIElementPerformAction(axWin, kAXRaiseAction as CFString)
+            AXUIElementSetAttributeValue(axWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+        }
+        return win
+    }
+}
