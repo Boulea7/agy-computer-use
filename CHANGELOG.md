@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-26
+
+### Added
+- **AntiGravity Cross-Surface Parity (App 2.0 + CLI `agy` + IDE + Python SDK)**:
+  - **Multi-Client Chrome Relay Multiplexing & Automatic Failover** (`src/chrome/relay-server.ts`): When App, CLI, and IDE run simultaneously, the first instance binds `127.0.0.1:18792` (`role: "primary"`) and exposes an authenticated `/peer` WebSocket endpoint; secondary instances attach transparently (`role: "peer"`, `state: "proxied"`) and automatically promote to Primary if the Primary exits.
+  - **Per-PID IPC Sockets** (`src/core/ipc-control.ts`, `hooks/on-stop.sh`): Migrated from a single `control.sock` to `~/.config/agy-computer-use/sockets/mcp-<pid>.sock` with dead-PID pruning so concurrent surfaces never overwrite each other's cleanup socket.
+  - **GUI Minimal-PATH Launchers** (`antigravity-plugin/scripts/launch-mcp.sh`, `hooks/on-stop.sh`): Resolves `node` (`mise`, `nvm`, Homebrew) and `python3` reliably inside macOS `.app` / IDE GUI subprocesses.
+  - **Eager Tool Loading + MCP Instructions**: Configured `cua_exec` and `cua_status` with `"eager": true` and `timeoutSeconds: 180` in `mcp_config.json`, plus server `instructions` in `src/mcp/server.ts`.
+  - **Cross-Surface `cua-operator` Agent**: Updated YAML frontmatter (`mainAgent: true`, `subagent: true`, `inheritMcp: true`, `skills`) without brittle tool allowlists so `agy --agent cua-operator`, App 2.0, and IDE all load it cleanly and pass `agy plugin validate --strict`.
+  - **Workspace & Python SDK Installer Flags**: Added `--workspace <dir>` and `--sdk-mcp <dir>` to `scripts/install-antigravity-plugin.mjs` and surface checks to `npm run doctor`.
+  - Added `tests/multi-client-relay.test.ts` and [docs/ANTIGRAVITY_SURFACES.md](docs/ANTIGRAVITY_SURFACES.md).
+
 ## [0.3.0] - 2026-11-26
 
 ### Added

@@ -27,16 +27,22 @@ npm run test:ts
 
 ## 2. Install into Your AI Client
 
-### Option A: Google AntiGravity (Full Native Plugin)
+### Option A: Google AntiGravity (App 2.0, CLI `agy`, IDE & Python SDK)
 
 ```bash
+# Global install (automatically shared by AntiGravity App 2.0, CLI, and IDE)
 npm run install:agy
 npm run doctor
+
+# Optional: validate strict plugin compliance and inspect CLI agent discovery
+agy plugin validate --strict ~/.gemini/config/plugins/agy-computer-use --json
+agy agents
+
+# Optional: install into a specific IDE workspace and/or Python SDK `.agents/mcp_config.json`
+node scripts/install-antigravity-plugin.mjs --workspace /path/to/project --sdk-mcp /path/to/project
 ```
 
-This installs the plugin bundle (MCP server, `Stop` hook, rules, `SKILL.md`, and `cua-operator` subagent) into `~/.gemini/config/plugins/agy-computer-use/` without touching `~/.gemini/config/config.json`.
-
-Reload or toggle **AGY Computer Use** under AntiGravity Customizations (`customization://agy-computer-use`).
+This installs the plugin bundle (eager `cua_exec`/`cua_status` tools, `Stop` hook, rules, `SKILL.md`, PATH-resilient `launch-mcp.sh`, and `cua-operator` agent) into `~/.gemini/config/plugins/agy-computer-use/` without touching `~/.gemini/config/config.json`. See [ANTIGRAVITY_SURFACES.md](ANTIGRAVITY_SURFACES.md) for running App, CLI, and IDE simultaneously.
 
 ### Option B: Claude Code CLI
 

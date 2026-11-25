@@ -4,7 +4,7 @@
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-14.0%2B%20(arm64)-000000.svg)](../native/macos-bridge/Package.swift)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138.svg)](../native/macos-bridge/Package.swift)
 [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](../package.json)
-[![Tests: 17 passed](https://img.shields.io/badge/tests-17%20passed-brightgreen.svg)](../tests/)
+[![Tests: 19 passed](https://img.shields.io/badge/tests-19%20passed-brightgreen.svg)](../tests/)
 
 言語：[`简体中文`](../README.md) · [`English`](README_EN.md) · [`繁體中文`](README_ZH-TW.md)
 
@@ -35,7 +35,7 @@
 
 - **macOS ネイティブデスクトップ制御（`desktop.*` -> `AGY Computer Use.app`）**：署名済み独立 TCC バンドル（`com.boulea7.agy-computer-use`）、AX ウィンドウタイトル補完、メニューバー操作（`listMenus` / `clickMenu`）、UTF-16 入力、`postToPid` バックグラウンドキー送信、`ScreenCaptureKit` SoM 注釈、2 倍 `zoom`、フローティング HUD ＆ `Esc` 緊急停止。
 - **実 Chrome 制御（`chrome.*`）**：MV3 拡張機能（`127.0.0.1:18792` トークン認証 + **Native Messaging 自動ペアリング**）および Direct CDP フォールバック、Fail-Closed な `claimTab`、Playwright 風ロケーター（Shadow DOM 貫通・要素スクリーンショット対応）、安全なファイルアップロード（`setInputFiles`）、秘匿化済みネットワークログ（`network`）、`iframe` 評価、JS ダイアログ制御、Web SoM ＆ `zoom`。
-- **AntiGravity ネイティブ統合**：`plugin.json`、`Stop` フック自動クリーンアップ、ルール、スキル、視覚コンテキストを分離する `cua-operator` サブエージェントを同梱。
+- **AntiGravity マルチサーフェス完全対応（App 2.0 + CLI `agy` + IDE + SDK）**：`agy plugin validate --strict` ゼロ警告準拠、`cua_exec`/`cua_status` の `eager` 事前ロード、Primary/Peer Chrome リレー多重化＋自動フェイルオーバー、PID 単位の IPC ソケット分離により App・CLI・IDE の同時起動に対応（詳細：[ANTIGRAVITY_SURFACES.md](ANTIGRAVITY_SURFACES.md)）。
 
 ---
 

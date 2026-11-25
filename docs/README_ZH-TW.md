@@ -4,7 +4,7 @@
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-14.0%2B%20(arm64)-000000.svg)](../native/macos-bridge/Package.swift)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138.svg)](../native/macos-bridge/Package.swift)
 [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](../package.json)
-[![Tests: 17 passed](https://img.shields.io/badge/tests-17%20passed-brightgreen.svg)](../tests/)
+[![Tests: 19 passed](https://img.shields.io/badge/tests-19%20passed-brightgreen.svg)](../tests/)
 
 語言：[`简体中文`](../README.md) · [`English`](README_EN.md) · [`日本語`](README_JA.md)
 
@@ -35,7 +35,7 @@
 
 - **macOS 原生桌面控制（`desktop.*` -> `AGY Computer Use.app`）**：獨立簽章 TCC 權限載體（`com.boulea7.agy-computer-use`）、AX 視窗標題補全、原生選單列（`listMenus` / `clickMenu`）、UTF-16 輸入、支援 `postToPid` 背景按鍵、`ScreenCaptureKit` SoM 標註、2x `zoom` 與懸浮 HUD + 全域 `Esc` 急停。
 - **真實 Chrome 控制（`chrome.*`）**：MV3 擴充套件（`127.0.0.1:18792` 隨機 Token + **Native Messaging 免複製自動配對**）與 Direct CDP 雙模備援；`claimTab` Fail-Closed 強校驗；Playwright 風格 Locator（穿透 Shadow DOM 與元素截圖）、受安全保護的檔案上傳（`setInputFiles`）、脫敏網路監控（`network`）、`iframe` 執行（`frames` / `evalInFrame`）、JS 彈窗處理與網頁 SoM / `zoom`。
-- **AntiGravity 原生外掛整合**：包含 `plugin.json`、`Stop` Hook 自動清理、規則、技能手冊與隔離視覺上下文的 `cua-operator` 子代理。
+- **AntiGravity 全端原生整合（App 2.0 + CLI `agy` + IDE + SDK）**：通過 `agy plugin validate --strict` 零警告校驗；開啟 `cua_exec`/`cua_status` `eager` 預載入與 MCP `instructions`；支援 App/CLI/IDE 同時執行（Primary/Peer 18792 中繼多工備援與按 PID 隔離 IPC Socket），詳見 [ANTIGRAVITY_SURFACES.md](ANTIGRAVITY_SURFACES.md)。
 
 ---
 

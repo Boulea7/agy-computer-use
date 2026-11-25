@@ -89,13 +89,16 @@ test("plugin.json, hooks.json, and manifest.json conform to strict schema", () =
   ) as Record<string, unknown>;
 
   const allowedKeys = new Set([
+    "$schema",
     "name",
     "displayName",
     "description",
     "version",
+    "license",
     "author",
     "homepage",
     "repository",
+    "keywords",
     "logo",
     "suggestedPrompts",
     "disabled",
@@ -103,7 +106,14 @@ test("plugin.json, hooks.json, and manifest.json conform to strict schema", () =
   for (const key of Object.keys(pluginJson)) {
     assert.ok(allowedKeys.has(key), `Unexpected top-level field in plugin.json: ${key}`);
   }
+  assert.equal(typeof pluginJson.repository, "string");
   assert.ok(Array.isArray(pluginJson.suggestedPrompts) && pluginJson.suggestedPrompts.length <= 3);
+
+  const mcpJson = JSON.parse(
+    fs.readFileSync(path.join(root, "antigravity-plugin", "mcp_config.json"), "utf8")
+  ) as { mcpServers: { agy_cua: { tools?: Record<string, { eager?: boolean }> } } };
+  assert.equal(mcpJson.mcpServers.agy_cua.tools?.cua_exec?.eager, true);
+  assert.equal(mcpJson.mcpServers.agy_cua.tools?.cua_status?.eager, true);
 
   const hooksJson = JSON.parse(
     fs.readFileSync(path.join(root, "antigravity-plugin", "hooks.json"), "utf8")

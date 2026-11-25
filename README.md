@@ -4,7 +4,7 @@
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-14.0%2B%20(arm64)-000000.svg)](native/macos-bridge/Package.swift)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138.svg)](native/macos-bridge/Package.swift)
 [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](package.json)
-[![Tests: 17 passed](https://img.shields.io/badge/tests-17%20passed-brightgreen.svg)](tests/)
+[![Tests: 19 passed](https://img.shields.io/badge/tests-19%20passed-brightgreen.svg)](tests/)
 [![CI](https://github.com/Boulea7/agy-computer-use/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 
 语言：[`English`](docs/README_EN.md) · [`繁體中文`](docs/README_ZH-TW.md) · [`日本語`](docs/README_JA.md)
@@ -53,8 +53,9 @@
 - **Fail-Closed 标签认领**：`chrome.user.claimTab(tab)` 强校验 `tabId + title + url`，并拦截 `chrome://`、`chrome-extension://`、`devtools://`、系统 `file://` 等高危地址。
 - **Codex + Playwright 级 Tab API**：`tab.ax.snapshot()` / `tab.ax.write()`、`tab.locator` / `getByRole` / `getByText` / `getByLabel`（穿透 Shadow DOM + `isTrusted: true` 点击 + 元素截图）、`tab.waitFor()`、`tab.content()`、`tab.setInputFiles()`（阻断 `.ssh`/`.aws`/系统目录上传）、`tab.frames()` / `evalInFrame()`、`tab.network()`（脱敏 URL 密钥且不存 Cookie/Auth 头）、`tab.getDialog()` / `handleDialog()`、`tab.drag()` 与网页 SoM / `zoom`。
 
-### 3. AntiGravity 原生深度适配
-- 打包完整 [antigravity-plugin](antigravity-plugin/plugin.json)：`mcp_config.json`、`Stop` Hook（[on-stop.sh](antigravity-plugin/hooks/on-stop.sh) 自动隐藏悬浮 HUD 并复位角标）、[AGENTS.md](antigravity-plugin/rules/AGENTS.md)、[SKILL.md](antigravity-plugin/skills/agy-computer-use/SKILL.md) 以及隔离重视觉上下文的 [cua-operator](antigravity-plugin/agents/cua-operator.md) 子代理。
+### 3. AntiGravity 全端深度适配（App / CLI / IDE / SDK）
+- 打包完整 [antigravity-plugin](antigravity-plugin/plugin.json)（已通过 `agy plugin validate --strict` 零警告校验）：`mcp_config.json`（开启 `cua_exec`/`cua_status` `eager` 预加载消除首轮读 Schema 往返）、`Stop` Hook（[on-stop.sh](antigravity-plugin/hooks/on-stop.sh)）、[AGENTS.md](antigravity-plugin/rules/AGENTS.md)、[SKILL.md](antigravity-plugin/skills/agy-computer-use/SKILL.md) 与 [cua-operator](antigravity-plugin/agents/cua-operator.md)（支持子代理委派与 `agy --agent cua-operator`）。
+- **多端并发共存不冲突**：Chrome Relay 自动以 **Primary / Peer** 多路复用 `127.0.0.1:18792`（主端关闭自动无感故障转移），IPC 控制面按 `sockets/mcp-<pid>.sock` 隔离，自带极简 GUI `PATH` 兼容启动器（[launch-mcp.sh](antigravity-plugin/scripts/launch-mcp.sh)）。详见 [ANTIGRAVITY_SURFACES.md](docs/ANTIGRAVITY_SURFACES.md)。
 
 ---
 
@@ -132,6 +133,7 @@ npm run doctor
 | [docs/COMPARISON.md](docs/COMPARISON.md) | 11-System Comparative Matrix & Reproducible Benchmarks (English) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System Architecture, Protocols & Security Boundaries (English) |
 | [docs/INSTALLATION.md](docs/INSTALLATION.md) | Multi-Client Installation, TCC Permissions & Chrome Pairing Guide |
+| [docs/ANTIGRAVITY_SURFACES.md](docs/ANTIGRAVITY_SURFACES.md) | AntiGravity App 2.0 / CLI (`agy`) / IDE / Python SDK 兼容与多端共存指南 |
 | [docs/EXAMPLES.md](docs/EXAMPLES.md) | Complete `cua_exec` REPL Cookbook |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更日志 (`v0.1.0` -> `v0.3.0`) |
 

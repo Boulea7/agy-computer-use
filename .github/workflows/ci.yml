@@ -44,6 +44,7 @@ jobs:
             dist-tests/tests/ax-diff.test.js \
             dist-tests/tests/repl.test.js \
             dist-tests/tests/chrome-bridge.test.js \
+            dist-tests/tests/multi-client-relay.test.js \
             dist-tests/tests/native-host.test.js \
             dist-tests/tests/safety-and-hooks.test.js \
             dist-tests/tests/mcp-e2e.test.js

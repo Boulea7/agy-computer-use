@@ -4,7 +4,7 @@
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-14.0%2B%20(arm64)-000000.svg)](../native/macos-bridge/Package.swift)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138.svg)](../native/macos-bridge/Package.swift)
 [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](../package.json)
-[![Tests: 17 passed](https://img.shields.io/badge/tests-17%20passed-brightgreen.svg)](../tests/)
+[![Tests: 19 passed](https://img.shields.io/badge/tests-19%20passed-brightgreen.svg)](../tests/)
 
 Languages: [`简体中文`](../README.md) · [`繁體中文`](README_ZH-TW.md) · [`日本語`](README_JA.md)
 
@@ -50,8 +50,9 @@ Languages: [`简体中文`](../README.md) · [`繁體中文`](README_ZH-TW.md) �
   - Fail-closed `chrome.user.claimTab(tab)` verifying `tabId + title + url`
   - Playwright-style locators (`locator`, `getByRole`, `getByText`, `getByLabel`, `getByPlaceholder`, `getByTestId`) with Shadow DOM piercing, trusted mouse events, and element `.screenshot()`
   - `tab.setInputFiles()` (blocking `~/.ssh`, `~/.aws`, `/etc`, etc.), sanitized `tab.network()`, `tab.frames()` / `tab.evalInFrame()`, `tab.getDialog()` / `handleDialog()`, `tab.drag()`, `tab.content()`, Web SoM, and 2x `tab.zoom()`
-- **Deep AntiGravity Plugin Integration**:
-  - `plugin.json`, `mcp_config.json`, `Stop` hook (`on-stop.sh`), always-on `AGENTS.md`, `SKILL.md`, and isolated `cua-operator` subagent.
+- **Deep AntiGravity Cross-Surface Integration (App 2.0 + CLI `agy` + IDE + SDK)**:
+  - Passes `agy plugin validate --strict` with 0 findings (`plugin.json`, `mcp_config.json` with `cua_exec`/`cua_status` `eager: true`, `Stop` hook `on-stop.sh`, `AGENTS.md`, `SKILL.md`, and `cua-operator` agent usable as both subagent and `agy --agent cua-operator`).
+  - Simultaneous App + CLI + IDE coexistence via Primary/Peer Chrome relay multiplexing + automatic failover, per-PID IPC sockets (`sockets/mcp-<pid>.sock`), and PATH-resilient GUI launch scripts — see [ANTIGRAVITY_SURFACES.md](ANTIGRAVITY_SURFACES.md).
 
 ---
 

@@ -58,6 +58,11 @@ flowchart LR
 - **Mode B (Direct CDP Fallback)**: Automatically connects to `AGY_CUA_CDP_URL`, `http://127.0.0.1:9222`, or Chrome's `DevToolsActivePort` when no extension is attached.
 - **Shared Tab Surface**: Both transports share `TabLocator` (Shadow DOM piercing + trusted `Input.dispatchMouseEvent` + element `screenshot()`), `tab.ax.snapshot/write`, `tab.waitFor`, `tab.content()`, `tab.setInputFiles()`, `tab.frames()` / `tab.evalInFrame()`, `tab.network()` (with sensitive query redaction and zero header/cookie capture), `tab.getDialog()` / `tab.handleDialog()`, `tab.drag()`, and `tab.zoom()`.
 
+### 2.5 Cross-Surface Multiplexing & Failover (`v0.4.0`)
+- **Primary / Peer Chrome Relay**: The first running MCP process binds `127.0.0.1:18792` (`role: "primary"`), serving both `/ext` (MV3 extension) and `/peer` (sibling `agy_cua` servers from CLI/IDE/SDK). Secondary processes attach to `/peer` (`role: "peer"`, `state: "proxied"`) and automatically promote to Primary with jittered backoff if the Primary shuts down.
+- **Per-PID IPC Sockets**: Each server binds `~/.config/agy-computer-use/sockets/mcp-<pid>.sock` after pruning dead PIDs; `on-stop.sh` broadcasts `end_turn` across all live sockets without interfering with sibling sessions.
+- **Minimal-PATH GUI Launchers**: `antigravity-plugin/scripts/launch-mcp.sh` and `hooks/on-stop.sh` probe `mise`, `nvm`, Homebrew, and `/usr/bin` paths so Electron GUI hosts (`Antigravity.app`, `Antigravity IDE.app`) start reliably without interactive shell init.
+
 ---
 
 ## 3. Security Boundaries

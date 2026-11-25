@@ -1,11 +1,20 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getControlSocketPath } from "../core/ipc-control.js";
+import { getSocketsDir, pruneStaleControlSockets } from "../core/ipc-control.js";
 import { getPairingFilePath, loadOrCreatePairingConfig } from "../chrome/pairing.js";
 import { resolveBridgeBinaryPath } from "../desktop/macos-client.js";
 import { createCuaRuntime } from "../mcp/server.js";
+
+function findInPath(cmd: string): string | null {
+  try {
+    return execFileSync("which", [cmd], { encoding: "utf8", timeout: 1500 }).trim() || null;
+  } catch {
+    return null;
+  }
+}
 
 async function runDoctor() {
   const showToken = process.argv.includes("--show-token");
@@ -42,7 +51,7 @@ async function runDoctor() {
     checks.liveRelay = { running: false };
   }
 
-  // 4. Runtime self-check (spawn bridge status via CuaRuntime without conflicting with live relay)
+  // 4. Runtime self-check
   const runtime = await createCuaRuntime({
     startRelay: false,
   });
@@ -65,29 +74,54 @@ async function runDoctor() {
     await runtime.dispose();
   }
 
-  // 5. AntiGravity plugin bundle check
+  // 5. AntiGravity plugin bundle + multi-surface checks
   const pluginDir = path.join(os.homedir(), ".gemini", "config", "plugins", "agy-computer-use");
   const expectedFiles = [
     "plugin.json",
     "mcp_config.json",
     "hooks.json",
     "hooks/on-stop.sh",
+    "scripts/launch-mcp.sh",
     "rules/AGENTS.md",
     "skills/agy-computer-use/SKILL.md",
     "agents/cua-operator.md",
   ];
   const missing = expectedFiles.filter((rel) => !fs.existsSync(path.join(pluginDir, rel)));
   const hookPath = path.join(pluginDir, "hooks", "on-stop.sh");
-  const hookExecutable = fs.existsSync(hookPath)
-    ? Boolean(fs.statSync(hookPath).mode & 0o111)
-    : false;
+  const launchPath = path.join(pluginDir, "scripts", "launch-mcp.sh");
+  const hookExecutable = fs.existsSync(hookPath) ? Boolean(fs.statSync(hookPath).mode & 0o111) : false;
+  const launcherExecutable = fs.existsSync(launchPath) ? Boolean(fs.statSync(launchPath).mode & 0o111) : false;
+
+  const activeSockets = pruneStaleControlSockets();
+
+  const home = os.homedir();
+  const agyCli = findInPath("agy");
+  const appInstalled = fs.existsSync("/Applications/Antigravity.app");
+  const ideInstalled = fs.existsSync("/Applications/Antigravity IDE.app");
 
   checks.antigravityPlugin = {
     installed: missing.length === 0,
     dir: pluginDir,
     missing,
     hookExecutable,
-    controlSocketPath: getControlSocketPath(),
+    launcherExecutable,
+    socketsDir: getSocketsDir(),
+    activeSockets,
+  };
+
+  checks.antigravitySurfaces = {
+    app: {
+      installed: appInstalled,
+      mcpSchemaCached: fs.existsSync(path.join(home, ".gemini", "antigravity", "mcp", "agy-computer-use_agy_cua")),
+    },
+    cli: {
+      binary: agyCli,
+      mcpSchemaCached: fs.existsSync(path.join(home, ".gemini", "antigravity-cli", "mcp", "agy-computer-use_agy_cua")),
+    },
+    ide: {
+      installed: ideInstalled,
+      globalPluginPath: pluginDir,
+    },
   };
 
   console.log(JSON.stringify(checks, null, 2));

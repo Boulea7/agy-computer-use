@@ -1,10 +1,19 @@
 {
   "mcpServers": {
     "agy_cua": {
-      "command": "node",
+      "command": "/bin/sh",
       "args": [
-        "./dist/index.js"
-      ]
+        "${PLUGIN_ROOT}/scripts/launch-mcp.sh"
+      ],
+      "timeoutSeconds": 180,
+      "tools": {
+        "cua_exec": {
+          "eager": true
+        },
+        "cua_status": {
+          "eager": true
+        }
+      }
     }
   }
 }

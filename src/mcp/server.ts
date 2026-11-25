@@ -62,6 +62,11 @@ const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.3):
    - emitText(val), emitImage(shot)
 `;
 
+const MCP_INSTRUCTIONS = `AGY Computer Use (agy_cua) provides a persistent JavaScript REPL (cua_exec) with:
+- desktop.*: macOS native apps (AX trees, window titles, menu bar listMenus/clickMenu, CGEvent + optional postToPid background keys, ScreenCaptureKit screenshots + SoM annotate + 2x zoom, floating HUD + Esc abort).
+- chrome.*: Real Chrome via AGY Chrome Bridge MV3 extension or CDP fallback (fail-closed claimTab, Playwright-style locators, waitFor, Markdown content(), setInputFiles, frames/evalInFrame, redacted network(), JS dialogs, SoM, 2x zoom).
+Batch inspect -> act -> wait -> AX diff sequences inside a single cua_exec call rather than issuing one tool call per click.`;
+
 export interface CuaRuntime {
   server: McpServer;
   relay: ChromeRelayServer;
@@ -114,10 +119,15 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     await desktopClient.hideHudIfActive();
   };
 
-  const server = new McpServer({
-    name: "agy-computer-use",
-    version: "0.3.0",
-  });
+  const server = new McpServer(
+    {
+      name: "agy-computer-use",
+      version: "0.4.0",
+    },
+    {
+      instructions: MCP_INSTRUCTIONS,
+    }
+  );
 
   server.registerTool(
     "cua_exec",
