@@ -22,7 +22,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build native Swift bridge, .app bundle, and TypeScript
+      - name: Build native Swift bridge, .app bundle, TypeScript, and MCP App UI
         run: npm run build
 
       - name: Validate Chrome extension & JSON manifests
@@ -41,6 +41,7 @@ jobs:
         run: |
           tsc -p tsconfig.test.json
           node --test \
+            dist-tests/tests/app-policy-and-log.test.js \
             dist-tests/tests/ax-diff.test.js \
             dist-tests/tests/repl.test.js \
             dist-tests/tests/chrome-bridge.test.js \

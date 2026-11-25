@@ -6,7 +6,7 @@ import path from "node:path";
 import { getSocketsDir, pruneStaleControlSockets } from "../core/ipc-control.js";
 import { getPairingFilePath, loadOrCreatePairingConfig } from "../chrome/pairing.js";
 import { resolveBridgeBinaryPath } from "../desktop/macos-client.js";
-import { createCuaRuntime } from "../mcp/server.js";
+import { createCuaRuntime, resolveControlDeckHtmlPath } from "../mcp/server.js";
 
 function findInPath(cmd: string): string | null {
   try {
@@ -70,6 +70,12 @@ async function runDoctor() {
       liveRelayRunning: relayLive,
     };
     checks.replSelfTest = { ok: replCheck.lastValue === 42, elapsedMs: replCheck.elapsedMs };
+    const uiPath = resolveControlDeckHtmlPath();
+    checks.controlDeckUi = {
+      ok: Boolean(uiPath),
+      path: uiPath,
+      bytes: uiPath ? fs.statSync(uiPath).size : 0,
+    };
   } finally {
     await runtime.dispose();
   }

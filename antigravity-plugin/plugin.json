@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-computer-use",
   "displayName": "AGY Computer Use",
-  "description": "High-speed native macOS desktop & real Chrome automation via persistent JS REPL, AX tree incremental diffs, ScreenCaptureKit SoM annotations, and high-DPI Zoom.",
-  "version": "0.5.0",
+  "description": "High-speed native macOS desktop & real Chrome automation via persistent JS REPL, AX diffs, Apple Vision OCR, ScreenCaptureKit SoM/Zoom, and MCP App Control Deck.",
+  "version": "0.6.0",
   "license": "MIT",
   "author": {
     "name": "Boulea7",

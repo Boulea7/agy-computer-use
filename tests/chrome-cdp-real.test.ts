@@ -5,6 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { ActionLog } from "../src/core/action-log.js";
 import { AXDiffStore } from "../src/core/ax-diff.js";
 import { ChromeBrowserClient } from "../src/chrome/browser-client.js";
 import { DirectCdpClient } from "../src/chrome/cdp-client.js";
@@ -50,6 +51,25 @@ const TEST_HTML = `<!doctype html>
 
     <iframe id="subframe" src="/frame" width="320" height="80"></iframe>
 
+    <form id="env-form">
+      <label for="env-select">Environment</label>
+      <select id="env-select">
+        <option value="dev">Development</option>
+        <option value="prod">Production</option>
+      </select>
+      <span id="env-status">dev</span>
+    </form>
+
+    <div>
+      <button id="heal-btn" type="button">Heal Target</button>
+      <span id="heal-status">Unclicked</span>
+    </div>
+
+    <table id="metrics-tbl">
+      <thead><tr><th>Metric</th><th>Val</th></tr></thead>
+      <tbody><tr><td>Latency</td><td>12ms</td></tr></tbody>
+    </table>
+
     <ul id="task-list">
       <li>Baseline Item 1</li>
       <li>Baseline Item 2</li>
@@ -93,6 +113,21 @@ const TEST_HTML = `<!doctype html>
       const j = await r.json();
       document.getElementById("fetch-status").textContent = j.pong ? "API OK" : "API Fail";
     });
+
+    document.getElementById("env-select").addEventListener("change", (ev) => {
+      document.getElementById("env-status").textContent = ev.target.value;
+    });
+
+    navigator.modelContext = {
+      tools: [
+        {
+          name: "get_fixture_ver",
+          description: "Return fixture version info",
+          inputSchema: { type: "object", properties: { tag: { type: "string" } } },
+          execute: async (input) => ({ ver: "0.6.0", tag: input && input.tag ? input.tag : null }),
+        },
+      ],
+    };
   </script>
 </body>
 </html>`;
@@ -181,7 +216,8 @@ test("Real Google Chrome headless E2E: claimTab, locators, Shadow DOM, AX diff, 
     const relay = new ChromeRelayServer(pairing);
     const cdp = new DirectCdpClient(launched.cdpUrl);
     const axDiff = new AXDiffStore();
-    const browser = new ChromeBrowserClient(relay, cdp, axDiff);
+    const actionLog = new ActionLog();
+    const browser = new ChromeBrowserClient(relay, cdp, axDiff, undefined, actionLog);
     const api = browser.createReplApi();
 
     const status = await api.status();
@@ -280,6 +316,53 @@ test("Real Google Chrome headless E2E: claimTab, locators, Shadow DOM, AX diff, 
 
     const dragRes = await tab.drag({ fromX: 20, fromY: 20, toX: 140, toY: 140, steps: 5 });
     assert.deepEqual(dragRes.to, [140, 140]);
+
+    // 8. v0.6: selectOption, structured extract(), WebMCP discover/call, stale-ref self-healing, and history().
+    const selected = await tab.selectOption("#env-select", "Production");
+    assert.equal(selected?.value, "prod");
+    assert.equal(selected?.text, "Production");
+    await tab.waitFor({ selector: "#env-status", text: "prod", timeoutMs: 3_000 });
+
+    const extracted = (await tab.extract()) as {
+      tables: Array<{ headers: string[]; rows: string[][] }>;
+      fields: Array<{ id?: string; value?: string }>;
+    };
+    assert.ok(extracted.tables.length >= 1, "Expected structured table from tab.extract()");
+    assert.deepEqual(extracted.tables[0].headers, ["Metric", "Val"]);
+    assert.deepEqual(extracted.tables[0].rows, [["Latency", "12ms"]]);
+    assert.equal(extracted.fields.find((f) => f.id === "env-select")?.value, "prod");
+
+    const wmcp = await tab.webmcp().discover();
+    assert.equal(wmcp.supported, true);
+    assert.ok(wmcp.tools.some((t) => t.name === "get_fixture_ver"));
+    const wmcpRes = await tab.webmcp().call<{ ver: string; tag: string }>("get_fixture_ver", { tag: "e2e" });
+    assert.deepEqual(wmcpRes, { ver: "0.6.0", tag: "e2e" });
+
+    const snapBeforeHeal = await tab.ax.snapshot({ disableDiff: true });
+    const healMatch = snapBeforeHeal.text.match(/(e\d+)\s+\[button\]\s+"Heal Target"/);
+    assert.ok(healMatch, "Expected Heal Target button ref in AX snapshot");
+    const staleRef = healMatch[1];
+
+    // Replace the button DOM node so staleRef's cached backendDOMNodeId is detached.
+    await tab.eval(`(() => {
+      const oldBtn = document.getElementById("heal-btn");
+      const freshBtn = document.createElement("button");
+      freshBtn.id = "heal-btn";
+      freshBtn.type = "button";
+      freshBtn.textContent = "Heal Target";
+      freshBtn.addEventListener("click", () => {
+        document.getElementById("heal-status").textContent = "Healed Click OK";
+      });
+      oldBtn.replaceWith(freshBtn);
+    })()`);
+
+    const healedClick = await tab.ax.click(staleRef);
+    assert.equal(healedClick.healedFrom, staleRef);
+    await tab.waitFor({ selector: "#heal-status", text: "Healed Click OK", timeoutMs: 3_000 });
+
+    const chromeHistory = api.history(20);
+    assert.ok(chromeHistory.some((h) => h.action === "extract" && h.ok));
+    assert.ok(chromeHistory.some((h) => h.action === "webmcp.call" && h.ok));
 
     await browser.endTurn(true);
   } finally {

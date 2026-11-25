@@ -14,5 +14,5 @@
     "resolveJsonModule": true
   },
   "include": ["src/**/*", "tests/**/*"],
-  "exclude": ["node_modules", "dist", "dist-tests", "native", "packages"]
+  "exclude": ["node_modules", "dist", "dist-tests", "native", "packages", "src/ui"]
 }

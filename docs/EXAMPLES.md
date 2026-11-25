@@ -110,3 +110,39 @@ if (dlg) {
   await tab.handleDialog({ accept: true });
 }
 ```
+
+---
+
+## 7. Apple Vision OCR, Multi-Display & Human Takeover Guard (`v0.6`)
+
+```js
+// Inspect displays and extract on-screen text locally when AX labels are missing
+const displays = await desktop.listDisplays();
+const ocr = await desktop.ocr({ windowId: target.id, level: "fast" });
+emitText({ displays, textCount: ocr.items.length, elapsedMs: ocr.elapsedMs });
+
+// Click a non-AX canvas/toolbar label by OCR text, with visual click ripple & takeover guard
+await desktop.showHud("AGY running OCR click · Esc or move mouse to stop");
+await desktop.setGuardTakeover(true);
+await desktop.clickText({ windowId: target.id, text: "Export", level: "accurate" });
+```
+
+---
+
+## 8. Structured Web Extraction, `<select>`, WebMCP & Audit Timeline (`v0.6`)
+
+```js
+// Deterministic table/form extraction & selectOption
+await tab.selectOption("#env-select", "Production");
+const structured = await tab.extract();
+emitText({ tables: structured.tables, fields: structured.fields });
+
+// Call site-exposed WebMCP tools directly if navigator.modelContext exists
+const discovered = await tab.webmcp().discover();
+if (discovered.supported && discovered.tools.length > 0) {
+  emitText(await tab.webmcp().call(discovered.tools[0].name, {}));
+}
+
+// Inspect sanitized desktop + Chrome action audit logs (also shown in CUA Control Deck UI)
+emitText({ desktopAudit: desktop.history(10), chromeAudit: chrome.history(10) });
+```

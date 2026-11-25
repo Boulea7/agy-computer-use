@@ -36,7 +36,12 @@ enum InputEngine {
         if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: cgButton) {
             move.flags = flags
             move.post(tap: .cghidEventTap)
+            AbortState.shared.recordAgentPointer(pt)
             usleep(20_000)
+        }
+
+        Task { @MainActor in
+            HUDManager.shared.showClickRipple(at: pt)
         }
 
         let clicks = max(1, min(count, 3))
@@ -58,11 +63,13 @@ enum InputEngine {
 
     static func move(windowId: Int?, x: Double, y: Double) throws {
         try Permissions.requireAccessibility()
+        try AbortState.shared.check()
         let pt = try toGlobalPoint(windowId: windowId, x: x, y: y)
         guard let ev = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) else {
             throw BridgeError(code: "EVENT_CREATE_FAILED", message: "Failed to construct CGEvent mouse move.")
         }
         ev.post(tap: .cghidEventTap)
+        AbortState.shared.recordAgentPointer(pt)
     }
 
     static func drag(windowId: Int?, fromX: Double, fromY: Double, toX: Double, toY: Double, steps: Int = 12) throws {

@@ -7,26 +7,35 @@ import UniformTypeIdentifiers
 
 enum CaptureEngine {
     private static let cacheDir: URL = {
-        let base = FileManager.default.homeDirectoryForCurrentUser
+        FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".cache", isDirectory: true)
             .appendingPathComponent("agy-computer-use", isDirectory: true)
             .appendingPathComponent("screenshots", isDirectory: true)
-        return base
     }()
 
-    static func capture(
+    struct CapturedFrame {
+        let cgImage: CGImage
+        let logicalOrigin: CGPoint
+        let logicalSize: CGSize
+    }
+
+    static func captureCGImage(
         windowId: Int?,
-        annotations: [AnnotationBox] = [],
-        zoomRect: RectInfo? = nil,
+        displayId: Int? = nil,
+        region: RectInfo? = nil,
         maxDimension: Int = 1440,
-        quality: Double = 0.82
-    ) async throws -> CaptureResult {
+        nativeRetina: Bool = false
+    ) async throws -> CapturedFrame {
         try Permissions.requireScreenRecording()
+        // Ensure CoreGraphics Server connection is initialized in standalone CLI invocations.
+        _ = CGMainDisplayID()
+        _ = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let filter: SCContentFilter
-        let logicalWidth: Double
-        let logicalHeight: Double
+        var logicalOrigin = CGPoint.zero
+        var logicalWidth: Double
+        var logicalHeight: Double
 
         if let wid = windowId {
             guard let scWin = content.windows.first(where: { Int($0.windowID) == wid }) else {
@@ -36,19 +45,26 @@ enum CaptureEngine {
             logicalWidth = Double(scWin.frame.width)
             logicalHeight = Double(scWin.frame.height)
         } else {
-            guard let display = content.displays.first else {
-                throw BridgeError(code: "DISPLAY_NOT_FOUND", message: "No active display found.")
+            let display: SCDisplay? = if let did = displayId {
+                content.displays.first(where: { Int($0.displayID) == did })
+            } else {
+                content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first
             }
-            filter = SCContentFilter(display: display, excludingWindows: [])
-            logicalWidth = Double(display.width)
-            logicalHeight = Double(display.height)
+            guard let targetDisplay = display else {
+                throw BridgeError(code: "DISPLAY_NOT_FOUND", message: "Target display not found.")
+            }
+            filter = SCContentFilter(display: targetDisplay, excludingWindows: [])
+            let bounds = CGDisplayBounds(targetDisplay.displayID)
+            logicalOrigin = bounds.origin
+            logicalWidth = Double(bounds.width)
+            logicalHeight = Double(bounds.height)
         }
 
         let config = SCStreamConfiguration()
         config.showsCursor = false
         config.scalesToFit = true
 
-        if zoomRect != nil {
+        if nativeRetina || region != nil {
             config.width = max(1, Int((logicalWidth * 2.0).rounded()))
             config.height = max(1, Int((logicalHeight * 2.0).rounded()))
         } else {
@@ -59,10 +75,11 @@ enum CaptureEngine {
         }
 
         var cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        var outLogicalW = logicalWidth
-        var outLogicalH = logicalHeight
+        var outOrigin = logicalOrigin
+        var outWidth = logicalWidth
+        var outHeight = logicalHeight
 
-        if let rect = zoomRect {
+        if let rect = region {
             let sx = Double(cgImage.width) / max(1.0, logicalWidth)
             let sy = Double(cgImage.height) / max(1.0, logicalHeight)
             let cropRect = CGRect(
@@ -74,11 +91,46 @@ enum CaptureEngine {
 
             if !cropRect.isEmpty, let cropped = cgImage.cropping(to: cropRect) {
                 cgImage = cropped
-                outLogicalW = rect.width
-                outLogicalH = rect.height
+                outOrigin = CGPoint(x: logicalOrigin.x + rect.x, y: logicalOrigin.y + rect.y)
+                outWidth = rect.width
+                outHeight = rect.height
             }
-        } else if !annotations.isEmpty {
-            cgImage = drawAnnotations(on: cgImage, annotations: annotations, logicalWidth: logicalWidth, logicalHeight: logicalHeight)
+        }
+
+        return CapturedFrame(
+            cgImage: cgImage,
+            logicalOrigin: outOrigin,
+            logicalSize: CGSize(width: outWidth, height: outHeight)
+        )
+    }
+
+    static func capture(
+        windowId: Int?,
+        displayId: Int? = nil,
+        annotations: [AnnotationBox] = [],
+        zoomRect: RectInfo? = nil,
+        maxDimension: Int = 1440,
+        quality: Double = 0.82
+    ) async throws -> CaptureResult {
+        let frame = try await captureCGImage(
+            windowId: windowId,
+            displayId: displayId,
+            region: zoomRect,
+            maxDimension: maxDimension,
+            nativeRetina: zoomRect != nil
+        )
+
+        var cgImage = frame.cgImage
+        let outLogicalW = Double(frame.logicalSize.width)
+        let outLogicalH = Double(frame.logicalSize.height)
+
+        if zoomRect == nil && !annotations.isEmpty {
+            cgImage = drawAnnotations(
+                on: cgImage,
+                annotations: annotations,
+                logicalWidth: outLogicalW,
+                logicalHeight: outLogicalH
+            )
         }
 
         let jpegData = try encodeJPEG(cgImage: cgImage, quality: zoomRect != nil ? 0.90 : quality)
@@ -187,7 +239,6 @@ enum CaptureEngine {
         try data.write(to: fileURL, options: .atomic)
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
 
-        // Keep directory bounded to last 50 screenshots.
         if let files = try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.creationDateKey], options: .skipsHiddenFiles),
            files.count > 50 {
             let sorted = files.sorted {

@@ -30,6 +30,32 @@ struct AppInfo: Codable {
     let windows: [WindowInfo]
 }
 
+struct DisplayInfo: Codable {
+    let id: Int
+    let name: String
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    let scale: Double
+    let isMain: Bool
+}
+
+struct OCRItem: Codable {
+    let id: String
+    let text: String
+    let confidence: Double
+    let bounds: RectInfo
+}
+
+struct OCRResult: Codable {
+    let width: Double
+    let height: Double
+    let elapsedMs: Double
+    let count: Int
+    let items: [OCRItem]
+}
+
 struct PermissionStatus: Codable {
     let axTrusted: Bool
     let screenRecording: Bool

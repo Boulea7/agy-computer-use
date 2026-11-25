@@ -252,3 +252,24 @@ Google AntiGravity (Rules + Skill + Stop Hook + `cua-operator` Subagent)
 - **Chrome 端事件驱动与自适应静默**：将 1,071 行的 `browser-client.ts` 拆分为 `keys.ts`、`page-scripts.ts`、`tab-session.ts` 与精简编排器；用 `requestAnimationFrame + MutationObserver` 自适应静默等待（含 JS 弹窗防互锁竞态）替代固定 120ms 休眠，用 `MutationObserver` 替代 100ms 轮询 `waitFor`；`background.js` 6 个 CDP Domain 启用改为 `Promise.all` 并行执行。
 - **Core 层精简与编译门禁**：`tsconfig` 开启 `noUnusedLocals` 与 `noUnusedParameters`；`repl.ts` 去除死接口并增加 64 项 AST 重写 LRU 缓存；`ax-diff.ts` 移除冗余 `lineSet` 预分配；新增 `screenshots.ts` 统一限制截图缓存上限。
 - **实测对比提升**：macOS 首次 `getWindowState` 从 **22.4 ms 降至 6.1 ms（提速 3.67x，降 72.8%）**；macOS 无变化 Diff 从 **12.9 ms 降至 5.6 ms**；Chrome 5 步批量 `cua_exec` REPL 单轮耗时从 **142.6 ms 降至 69.0 ms（提速 2.07x，降 51.6%）**。
+
+---
+
+## 九、v0.6 深度竞品差距消弭与差异化创新
+
+结合 2026 年主流竞品（OpenAI Codex `browser-control-interruption` / `webmcp` / `visibility`、Claude Code、`UI-TARS`、`Midscene.js`、`Stagehand`、`Peekaboo`）与 AntiGravity 用户社区高频痛点分析，`v0.6.0` 从大方向与细节层完成六项关键跃迁：
+
+1. **本地 Apple Vision OCR + 按文本点击（`OCREngine.swift`）**
+   - 解决 Canvas、Flutter、游戏引擎、Qt 及自绘工具栏缺少 `AXTitle` 的通用盲区：`desktop.ocr()`（支持 `en-US`、`zh-Hans`、`zh-Hant`、`ja-JP` 与 `fast`/`accurate` 档位）在本地 98ms 内完成识别并映射至左上角 UI 坐标系，`desktop.clickText()` 直接定位点击，无需上传高分辨率全屏截图。
+2. **多显示器感知与窗口工程化（`WindowManager.swift`）**
+   - 新增 `desktop.listDisplays()`、`displayId` 级截图/Zoom/OCR、`desktop.setWindowFrame()` 与 `desktop.minimizeWindow()`，补全复杂多屏研发桌面调控能力。
+3. **Human-Agent 共驾安全、Click Ripple 与敏感应用策略（`HUDController.swift`、`InputEngine.swift`、`src/core/app-policy.ts`、`src/core/action-log.ts`）**
+   - **人机抢占保护（Human Takeover Guard）**：当人工移动鼠标偏离 Agent 上次光标 >80px 时触发 `USER_INTERRUPTED`，并与全局 `Esc` 急停协同让权。
+   - **Click Ripple 视觉反馈**：在点击目标坐标显示 220ms 半透明橙色波纹，提升操作可观测性。
+   - **Fail-Closed 敏感应用策略**：默认阻止 1Password、Apple Passwords（密码）、Keychain Access、Bitwarden、KeePassXC 自动化，可通过 `~/.config/agy-computer-use/policy.json` 显式覆写。
+   - **200 条脱敏操作审计环形缓冲区（`ActionLog`）**：通过 `desktop.history()`、`chrome.history()` 与 `cua_status` 返回结构化耗时与错误遥测。
+4. **结构化网页提取、WebMCP 与失效引用自愈（`src/chrome/page-scripts.ts`、`tab-session.ts`）**
+   - `tab.extract()` 1.0ms 内提取网页表格（含 40 行完整行数据）、独立控件与链接；`tab.selectOption()` 精确操作 `<select>`；`tab.webmcp()` 自动发现并调用网页 `navigator.modelContext` 工具；`tab.ax.click()` 在缓存 `backendDOMNodeId` 失效时自动执行单次重快照按 `role + name` 自愈重击。
+5. **AntiGravity 交互式 Control Deck MCP App（`src/ui/` -> `ui://agy-cua/control-deck.html`）**
+   - 基于 `@modelcontextprotocol/ext-apps` + `esbuild` 构建零外链严格 CSP 单文件 HTML（661.6 KiB，`text/html;profile=mcp-app`），挂载于 `cua_status` 的 `aux_pane` 侧边栏入口与 `structuredContent`，提供实时权限状态、多显示器列表、Chrome 已认领标签、操作审计时间线及 `Refresh` / `Hide HUD` / `Clear Abort` / `Release Chrome Tabs` 一键交互控制。
+6. **v0.6.0 本机实测汇总**：22/22 测试全数通过；Apple Vision OCR 实时识别窗口 39 项文本仅耗时 **98.0 ms**；Chrome 40 行表格 `tab.extract()` 耗时 **1.0 ms**；macOS 首次 `getWindowState` **6.1 ms**；5 步批量 `cua_exec` REPL 单轮 **63.3 ms**。

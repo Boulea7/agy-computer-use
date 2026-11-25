@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { ActionLog } from "../core/action-log.js";
+import { assertAppAllowed } from "../core/app-policy.js";
 import { AXDiffStore, normalizeMacOSAXTree } from "../core/ax-diff.js";
 import type {
   AXSnapshotResult,
@@ -10,6 +12,7 @@ import type {
   CaptureResult,
   ImageOutput,
   PermissionStatus,
+  RectInfo,
   RefTarget,
   WindowInfo,
 } from "../types.js";
@@ -56,13 +59,57 @@ export class MacOSBridgeClient {
   private nextId = 1;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly windowSnapshots = new Map<number, StoredWindowRefs>();
+  private readonly windowMetaCache = new Map<number, { ownerName: string; bundleId?: string | null }>();
   private binaryPath: string | null = null;
   private hudShown = false;
 
   constructor(
     private readonly axDiff: AXDiffStore,
-    private readonly onImage?: (img: ImageOutput) => void
+    private readonly onImage?: (img: ImageOutput) => void,
+    private readonly actionLog?: ActionLog
   ) {}
+
+  private cacheWindows(wins: WindowInfo[]): void {
+    for (const w of wins) {
+      this.windowMetaCache.set(w.id, { ownerName: w.ownerName, bundleId: w.bundleId });
+    }
+  }
+
+  private async ensureWindowAllowed(windowId?: number): Promise<void> {
+    if (windowId == null) return;
+    let meta = this.windowMetaCache.get(windowId);
+    if (!meta) {
+      const win = await this.call<WindowInfo>("get_window", { windowId });
+      meta = { ownerName: win.ownerName, bundleId: win.bundleId };
+      this.windowMetaCache.set(windowId, meta);
+    }
+    assertAppAllowed(meta);
+  }
+
+  private async tracked<T>(action: string, target: string | undefined, fn: () => Promise<T>): Promise<T> {
+    const start = Date.now();
+    try {
+      const res = await fn();
+      this.actionLog?.record({
+        surface: "desktop",
+        action,
+        target,
+        ok: true,
+        elapsedMs: Date.now() - start,
+      });
+      return res;
+    } catch (err) {
+      this.actionLog?.record({
+        surface: "desktop",
+        action,
+        target,
+        ok: false,
+        elapsedMs: Date.now() - start,
+        detail: (err as Error).message,
+      });
+      throw err;
+    }
+  }
 
   private ensureStarted(): ChildProcessWithoutNullStreams {
     if (this.proc && !this.proc.killed && this.proc.exitCode === null) {
@@ -159,16 +206,48 @@ export class MacOSBridgeClient {
 
   clearCaches(): void {
     this.windowSnapshots.clear();
+    this.windowMetaCache.clear();
   }
 
   createReplApi() {
     return {
       status: () => this.call<PermissionStatus>("status"),
-      listApps: () => this.call<AppInfo[]>("list_apps"),
-      listWindows: () => this.call<WindowInfo[]>("list_windows"),
-      getWindow: (windowId: number) => this.call<WindowInfo>("get_window", { windowId }),
-      launchApp: (app: string) => this.call("launch_app", { app }),
-      activateWindow: (windowId: number) => this.call<WindowInfo>("activate_window", { windowId }),
+      listDisplays: () => this.call("list_displays"),
+      listApps: async () => {
+        const apps = await this.call<AppInfo[]>("list_apps");
+        for (const a of apps) this.cacheWindows(a.windows);
+        return apps;
+      },
+      listWindows: async () => {
+        const wins = await this.call<WindowInfo[]>("list_windows");
+        this.cacheWindows(wins);
+        return wins;
+      },
+      getWindow: async (windowId: number) => {
+        const win = await this.call<WindowInfo>("get_window", { windowId });
+        this.cacheWindows([win]);
+        return win;
+      },
+      launchApp: (app: string) =>
+        this.tracked("launchApp", app, async () => {
+          assertAppAllowed({ bundleId: app, ownerName: app });
+          return await this.call("launch_app", { app });
+        }),
+      activateWindow: (windowId: number) =>
+        this.tracked("activateWindow", `win:${windowId}`, async () => {
+          await this.ensureWindowAllowed(windowId);
+          return await this.call<WindowInfo>("activate_window", { windowId });
+        }),
+      setWindowFrame: (opts: { windowId: number; x?: number; y?: number; width?: number; height?: number }) =>
+        this.tracked("setWindowFrame", `win:${opts.windowId}`, async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          return await this.call<WindowInfo>("set_window_frame", opts);
+        }),
+      minimizeWindow: (windowId: number, minimized = true) =>
+        this.tracked("minimizeWindow", `win:${windowId}`, async () => {
+          await this.ensureWindowAllowed(windowId);
+          return await this.call("minimize_window", { windowId, minimized });
+        }),
 
       getWindowState: async (opts: {
         windowId: number;
@@ -179,69 +258,73 @@ export class MacOSBridgeClient {
         query?: string;
         maxDepth?: number;
         maxNodes?: number;
-      }) => {
-        const includeText = opts.includeText ?? true;
-        const includeScreenshot = opts.includeScreenshot ?? false;
-        let snapshotId: string | undefined;
-        let axText: string | undefined;
-        let isDiff = false;
-        let windowInfo: WindowInfo | undefined;
-        let storedRefs: Map<string, RefTarget> | undefined;
+      }) =>
+        this.tracked("getWindowState", `win:${opts.windowId}`, async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          const includeText = opts.includeText ?? true;
+          const includeScreenshot = opts.includeScreenshot ?? false;
+          let snapshotId: string | undefined;
+          let axText: string | undefined;
+          let isDiff = false;
+          let windowInfo: WindowInfo | undefined;
+          let storedRefs: Map<string, RefTarget> | undefined;
 
-        if (includeText || opts.annotate) {
-          const snap = await this.call<AXSnapshotResult>("ax_snapshot", {
-            windowId: opts.windowId,
-            maxDepth: opts.maxDepth ?? 16,
-            maxNodes: opts.maxNodes ?? 600,
-          });
-          snapshotId = snap.snapshotId;
-          windowInfo = snap.window;
-          const normalized = normalizeMacOSAXTree(snap.root);
-          const header = `[Window ${snap.window.id} | ${snap.window.ownerName} | ${JSON.stringify(snap.window.title || "")} | ${snap.snapshotId}]`;
-          const formatted = this.axDiff.format({
-            targetKey: `window:${opts.windowId}`,
-            snapshotId: snap.snapshotId,
-            header,
-            root: normalized,
-            disableDiff: opts.disableDiff,
-            query: opts.query,
-          });
-          axText = formatted.text;
-          isDiff = formatted.isDiff;
-          storedRefs = formatted.refs;
-          this.windowSnapshots.set(opts.windowId, {
-            snapshotId: snap.snapshotId,
-            refs: formatted.refs,
-          });
-        } else {
-          windowInfo = await this.call<WindowInfo>("get_window", { windowId: opts.windowId });
-        }
+          if (includeText || opts.annotate) {
+            const snap = await this.call<AXSnapshotResult>("ax_snapshot", {
+              windowId: opts.windowId,
+              maxDepth: opts.maxDepth ?? 16,
+              maxNodes: opts.maxNodes ?? 600,
+            });
+            this.cacheWindows([snap.window]);
+            snapshotId = snap.snapshotId;
+            windowInfo = snap.window;
+            const normalized = normalizeMacOSAXTree(snap.root);
+            const header = `[Window ${snap.window.id} | ${snap.window.ownerName} | ${JSON.stringify(snap.window.title || "")} | ${snap.snapshotId}]`;
+            const formatted = this.axDiff.format({
+              targetKey: `window:${opts.windowId}`,
+              snapshotId: snap.snapshotId,
+              header,
+              root: normalized,
+              disableDiff: opts.disableDiff,
+              query: opts.query,
+            });
+            axText = formatted.text;
+            isDiff = formatted.isDiff;
+            storedRefs = formatted.refs;
+            this.windowSnapshots.set(opts.windowId, {
+              snapshotId: snap.snapshotId,
+              refs: formatted.refs,
+            });
+          } else {
+            windowInfo = await this.call<WindowInfo>("get_window", { windowId: opts.windowId });
+            this.cacheWindows([windowInfo]);
+          }
 
-        let screenshot: CaptureResult | undefined;
-        if (includeScreenshot) {
-          const annotations = opts.annotate && storedRefs
-            ? buildAnnotationsFromRefs(storedRefs)
-            : [];
-          screenshot = await this.call<CaptureResult>("screenshot", {
-            windowId: opts.windowId,
-            annotations,
-          });
-          this.onImage?.({
-            base64: screenshot.base64,
-            mimeType: screenshot.mimeType,
-            filepath: screenshot.filepath,
-            label: `${windowInfo.ownerName} (${opts.windowId})`,
-          });
-        }
+          let screenshot: CaptureResult | undefined;
+          if (includeScreenshot) {
+            const annotations = opts.annotate && storedRefs
+              ? buildAnnotationsFromRefs(storedRefs)
+              : [];
+            screenshot = await this.call<CaptureResult>("screenshot", {
+              windowId: opts.windowId,
+              annotations,
+            });
+            this.onImage?.({
+              base64: screenshot.base64,
+              mimeType: screenshot.mimeType,
+              filepath: screenshot.filepath,
+              label: `${windowInfo.ownerName} (${opts.windowId})`,
+            });
+          }
 
-        return {
-          window: windowInfo,
-          snapshotId,
-          axText,
-          isDiff,
-          screenshot,
-        };
-      },
+          return {
+            window: windowInfo,
+            snapshotId,
+            axText,
+            isDiff,
+            screenshot,
+          };
+        }),
 
       click: async (opts: {
         windowId?: number;
@@ -252,76 +335,82 @@ export class MacOSBridgeClient {
         button?: "left" | "right" | "middle";
         count?: number;
         key?: string;
-      }) => {
-        if (opts.ref) {
-          if (opts.windowId == null) {
-            throw new Error("windowId is required when clicking by ref.");
+      }) =>
+        this.tracked("click", opts.ref ?? (opts.windowId != null ? `win:${opts.windowId}` : "screen"), async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          if (opts.ref) {
+            if (opts.windowId == null) {
+              throw new Error("windowId is required when clicking by ref.");
+            }
+            const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+            if (!resolved.target.nativeId) {
+              throw new Error(`Ref '${opts.ref}' has no nativeId.`);
+            }
+            return await this.call("ax_click", {
+              snapshotId: resolved.snapshotId,
+              windowId: opts.windowId,
+              nativeId: resolved.target.nativeId,
+              button: opts.button ?? "left",
+              count: opts.count ?? 1,
+              key: opts.key,
+            });
           }
-          const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
-          if (!resolved.target.nativeId) {
-            throw new Error(`Ref '${opts.ref}' has no nativeId.`);
+          if (opts.x == null || opts.y == null) {
+            throw new Error("Provide either 'ref' or numeric 'x' and 'y' coordinates.");
           }
-          return await this.call("ax_click", {
-            snapshotId: resolved.snapshotId,
+          return await this.call("click", {
             windowId: opts.windowId,
-            nativeId: resolved.target.nativeId,
+            x: opts.x,
+            y: opts.y,
             button: opts.button ?? "left",
             count: opts.count ?? 1,
             key: opts.key,
           });
-        }
-        if (opts.x == null || opts.y == null) {
-          throw new Error("Provide either 'ref' or numeric 'x' and 'y' coordinates.");
-        }
-        return await this.call("click", {
-          windowId: opts.windowId,
-          x: opts.x,
-          y: opts.y,
-          button: opts.button ?? "left",
-          count: opts.count ?? 1,
-          key: opts.key,
-        });
-      },
+        }),
 
       setValue: async (opts: {
         windowId: number;
         ref: string;
         value: string;
         snapshotId?: string;
-      }) => {
-        const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
-        if (!resolved.target.nativeId) {
-          throw new Error(`Ref '${opts.ref}' has no nativeId.`);
-        }
-        return await this.call("ax_set_value", {
-          snapshotId: resolved.snapshotId,
-          windowId: opts.windowId,
-          nativeId: resolved.target.nativeId,
-          value: opts.value,
-        });
-      },
+      }) =>
+        this.tracked("setValue", `${opts.ref}@win:${opts.windowId}`, async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+          if (!resolved.target.nativeId) {
+            throw new Error(`Ref '${opts.ref}' has no nativeId.`);
+          }
+          return await this.call("ax_set_value", {
+            snapshotId: resolved.snapshotId,
+            windowId: opts.windowId,
+            nativeId: resolved.target.nativeId,
+            value: opts.value,
+          });
+        }),
 
       typeText: async (opts: {
         windowId?: number;
         text: string;
         ref?: string;
         snapshotId?: string;
-      }) => {
-        let nativeId: string | undefined;
-        let snapshotId = opts.snapshotId;
-        if (opts.ref) {
-          if (opts.windowId == null) throw new Error("windowId is required when ref is supplied.");
-          const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
-          nativeId = resolved.target.nativeId;
-          snapshotId = resolved.snapshotId;
-        }
-        return await this.call("type_text", {
-          windowId: opts.windowId,
-          text: opts.text,
-          nativeId,
-          snapshotId,
-        });
-      },
+      }) =>
+        this.tracked("typeText", opts.ref ?? (opts.windowId != null ? `win:${opts.windowId}` : "screen"), async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          let nativeId: string | undefined;
+          let snapshotId = opts.snapshotId;
+          if (opts.ref) {
+            if (opts.windowId == null) throw new Error("windowId is required when ref is supplied.");
+            const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+            nativeId = resolved.target.nativeId;
+            snapshotId = resolved.snapshotId;
+          }
+          return await this.call("type_text", {
+            windowId: opts.windowId,
+            text: opts.text,
+            nativeId,
+            snapshotId,
+          });
+        }),
 
       pressKey: async (opts: {
         windowId?: number;
@@ -329,29 +418,36 @@ export class MacOSBridgeClient {
         ref?: string;
         snapshotId?: string;
         background?: boolean;
-      }) => {
-        let nativeId: string | undefined;
-        let snapshotId = opts.snapshotId;
-        if (!opts.background && opts.ref) {
-          if (opts.windowId == null) throw new Error("windowId is required when ref is supplied.");
-          const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
-          nativeId = resolved.target.nativeId;
-          snapshotId = resolved.snapshotId;
-        }
-        return await this.call("press_key", {
-          windowId: opts.windowId,
-          key: opts.key,
-          nativeId,
-          snapshotId,
-          background: opts.background ?? false,
-        });
+      }) =>
+        this.tracked("pressKey", opts.key, async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          let nativeId: string | undefined;
+          let snapshotId = opts.snapshotId;
+          if (!opts.background && opts.ref) {
+            if (opts.windowId == null) throw new Error("windowId is required when ref is supplied.");
+            const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+            nativeId = resolved.target.nativeId;
+            snapshotId = resolved.snapshotId;
+          }
+          return await this.call("press_key", {
+            windowId: opts.windowId,
+            key: opts.key,
+            nativeId,
+            snapshotId,
+            background: opts.background ?? false,
+          });
+        }),
+
+      listMenus: async (opts: { windowId?: number; pid?: number; maxDepth?: number } = {}) => {
+        await this.ensureWindowAllowed(opts.windowId);
+        return await this.call("list_menus", opts);
       },
 
-      listMenus: (opts: { windowId?: number; pid?: number; maxDepth?: number } = {}) =>
-        this.call("list_menus", opts),
-
       clickMenu: (opts: { windowId?: number; pid?: number; path: string[] }) =>
-        this.call("click_menu", opts),
+        this.tracked("clickMenu", opts.path.join(" > "), async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          return await this.call("click_menu", opts);
+        }),
 
       scroll: async (opts: {
         windowId?: number;
@@ -361,98 +457,142 @@ export class MacOSBridgeClient {
         snapshotId?: string;
         deltaX?: number;
         deltaY?: number;
-      }) => {
-        let x = opts.x;
-        let y = opts.y;
-        if ((x == null || y == null) && opts.ref && opts.windowId != null) {
-          const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
-          if (resolved.target.bounds) {
-            x = resolved.target.bounds.x + resolved.target.bounds.width / 2;
-            y = resolved.target.bounds.y + resolved.target.bounds.height / 2;
+      }) =>
+        this.tracked("scroll", opts.ref ?? (opts.windowId != null ? `win:${opts.windowId}` : "screen"), async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          let x = opts.x;
+          let y = opts.y;
+          if ((x == null || y == null) && opts.ref && opts.windowId != null) {
+            const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+            if (resolved.target.bounds) {
+              x = resolved.target.bounds.x + resolved.target.bounds.width / 2;
+              y = resolved.target.bounds.y + resolved.target.bounds.height / 2;
+            }
           }
-        }
-        if (x == null || y == null) {
-          throw new Error("Provide 'x'/'y' or a 'ref' with bounds to scroll.");
-        }
-        return await this.call("scroll", {
-          windowId: opts.windowId,
-          x,
-          y,
-          deltaX: opts.deltaX ?? 0,
-          deltaY: opts.deltaY ?? 0,
-        });
-      },
+          if (x == null || y == null) {
+            throw new Error("Provide 'x'/'y' or a 'ref' with bounds to scroll.");
+          }
+          return await this.call("scroll", {
+            windowId: opts.windowId,
+            x,
+            y,
+            deltaX: opts.deltaX ?? 0,
+            deltaY: opts.deltaY ?? 0,
+          });
+        }),
 
       move: (opts: { windowId?: number; x: number; y: number }) =>
-        this.call("move", opts),
+        this.tracked("move", opts.windowId != null ? `win:${opts.windowId}` : "screen", async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          return await this.call("move", opts);
+        }),
 
       drag: (opts: { windowId?: number; fromX: number; fromY: number; toX: number; toY: number }) =>
-        this.call("drag", opts),
+        this.tracked("drag", opts.windowId != null ? `win:${opts.windowId}` : "screen", async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          return await this.call("drag", opts);
+        }),
 
       performAction: async (opts: {
         windowId: number;
         ref: string;
         action: string;
         snapshotId?: string;
-      }) => {
-        const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
-        if (!resolved.target.nativeId) {
-          throw new Error(`Ref '${opts.ref}' has no nativeId.`);
-        }
-        return await this.call("ax_action", {
-          snapshotId: resolved.snapshotId,
-          windowId: opts.windowId,
-          nativeId: resolved.target.nativeId,
-          action: opts.action,
-        });
-      },
-
-      screenshot: async (opts: { windowId?: number; annotate?: boolean; emit?: boolean } = {}) => {
-        let annotations: Array<{ label: string; x: number; y: number; width: number; height: number }> = [];
-        if (opts.annotate && opts.windowId != null) {
-          const cached = this.windowSnapshots.get(opts.windowId);
-          if (cached) {
-            annotations = buildAnnotationsFromRefs(cached.refs);
+      }) =>
+        this.tracked("performAction", `${opts.action}@${opts.ref}`, async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
+          if (!resolved.target.nativeId) {
+            throw new Error(`Ref '${opts.ref}' has no nativeId.`);
           }
-        }
-        const shot = await this.call<CaptureResult>("screenshot", {
-          windowId: opts.windowId,
-          annotations,
-        });
-        if (opts.emit !== false) {
-          this.onImage?.({
-            base64: shot.base64,
-            mimeType: shot.mimeType,
-            filepath: shot.filepath,
+          return await this.call("ax_action", {
+            snapshotId: resolved.snapshotId,
+            windowId: opts.windowId,
+            nativeId: resolved.target.nativeId,
+            action: opts.action,
           });
-        }
-        return shot;
-      },
+        }),
+
+      screenshot: async (
+        opts: { windowId?: number; displayId?: number; annotate?: boolean; emit?: boolean } = {}
+      ) =>
+        this.tracked("screenshot", opts.windowId != null ? `win:${opts.windowId}` : "display", async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          let annotations: Array<{ label: string; x: number; y: number; width: number; height: number }> = [];
+          if (opts.annotate && opts.windowId != null) {
+            const cached = this.windowSnapshots.get(opts.windowId);
+            if (cached) {
+              annotations = buildAnnotationsFromRefs(cached.refs);
+            }
+          }
+          const shot = await this.call<CaptureResult>("screenshot", {
+            windowId: opts.windowId,
+            displayId: opts.displayId,
+            annotations,
+          });
+          if (opts.emit !== false) {
+            this.onImage?.({
+              base64: shot.base64,
+              mimeType: shot.mimeType,
+              filepath: shot.filepath,
+            });
+          }
+          return shot;
+        }),
 
       zoom: async (opts: {
         windowId?: number;
+        displayId?: number;
         x: number;
         y: number;
         width: number;
         height: number;
         emit?: boolean;
-      }) => {
-        const shot = await this.call<CaptureResult>("zoom", {
-          windowId: opts.windowId,
-          x: opts.x,
-          y: opts.y,
-          width: opts.width,
-          height: opts.height,
-        });
-        if (opts.emit !== false) {
-          this.onImage?.({
-            base64: shot.base64,
-            mimeType: shot.mimeType,
-            filepath: shot.filepath,
+      }) =>
+        this.tracked("zoom", opts.windowId != null ? `win:${opts.windowId}` : "display", async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          const shot = await this.call<CaptureResult>("zoom", {
+            windowId: opts.windowId,
+            displayId: opts.displayId,
+            x: opts.x,
+            y: opts.y,
+            width: opts.width,
+            height: opts.height,
           });
-        }
-        return shot;
-      },
+          if (opts.emit !== false) {
+            this.onImage?.({
+              base64: shot.base64,
+              mimeType: shot.mimeType,
+              filepath: shot.filepath,
+            });
+          }
+          return shot;
+        }),
+
+      ocr: async (
+        opts: { windowId?: number; displayId?: number; region?: RectInfo; query?: string; level?: "fast" | "accurate" } = {}
+      ) =>
+        this.tracked("ocr", opts.windowId != null ? `win:${opts.windowId}` : "display", async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          return await this.call("ocr", opts);
+        }),
+
+      clickText: async (opts: {
+        windowId?: number;
+        displayId?: number;
+        text: string;
+        exact?: boolean;
+        index?: number;
+        level?: "fast" | "accurate";
+        region?: RectInfo;
+        button?: "left" | "right" | "middle";
+        count?: number;
+        key?: string;
+      }) =>
+        this.tracked("clickText", opts.text, async () => {
+          await this.ensureWindowAllowed(opts.windowId);
+          return await this.call("click_text", opts);
+        }),
 
       clipboardRead: async () => {
         const res = await this.call<{ text: string }>("clipboard_read");
@@ -495,12 +635,14 @@ export class MacOSBridgeClient {
         throw new Error(`desktop.waitFor timed out after ${timeoutMs}ms waiting for '${opts.query}' in window ${opts.windowId}`);
       },
 
-      showHud: async (message = "AGY Computer Use active · Press Esc to stop") => {
+      showHud: async (message = "AGY Computer Use active · Press Esc to stop", opts: { ripple?: boolean } = {}) => {
         this.hudShown = true;
-        return await this.call("hud_show", { message });
+        return await this.call("hud_show", { message, ripple: opts.ripple ?? true });
       },
 
       hideHud: () => this.hideHudIfActive(),
+      setGuardTakeover: (enabled: boolean) => this.call("set_guard_takeover", { enabled }),
+      history: (limit = 30) => this.actionLog?.list({ surface: "desktop", limit }) ?? [],
       clearAbort: () => this.call("clear_abort"),
       isAborted: () => this.call<{ aborted: boolean }>("is_aborted"),
     };

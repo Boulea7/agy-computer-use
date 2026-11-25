@@ -52,6 +52,14 @@ struct AgyMacOSBridgeCLI {
             return WindowManager.listApps()
         case "list-windows":
             return WindowManager.listWindows()
+        case "list-displays":
+            return WindowManager.listDisplays()
+        case "ocr":
+            let wid = intFlag(args, "--window-id")
+            let did = intFlag(args, "--display-id")
+            let query = flagValue(args, "--query")
+            let level = flagValue(args, "--level") ?? "fast"
+            return try await OCREngine.recognize(windowId: wid, displayId: did, query: query, level: level)
         case "launch-app":
             guard let app = flagValue(args, "--app") ?? args.first else {
                 throw BridgeError(code: "INVALID_ARGS", message: "Usage: launch-app --app <bundleId|name>")
@@ -153,6 +161,24 @@ struct AgyMacOSBridgeCLI {
             return WindowManager.listApps()
         case "list_windows":
             return WindowManager.listWindows()
+        case "list_displays":
+            return WindowManager.listDisplays()
+        case "set_window_frame":
+            guard let wid = params.int("windowId") else {
+                throw BridgeError(code: "INVALID_PARAMS", message: "windowId is required")
+            }
+            return try WindowManager.setWindowFrame(
+                windowId: wid,
+                x: params.double("x"),
+                y: params.double("y"),
+                width: params.double("width"),
+                height: params.double("height")
+            )
+        case "minimize_window":
+            guard let wid = params.int("windowId") else {
+                throw BridgeError(code: "INVALID_PARAMS", message: "windowId is required")
+            }
+            return try WindowManager.minimizeWindow(windowId: wid, minimized: params.bool("minimized") ?? true)
         case "get_window":
             guard let wid = params.int("windowId") else {
                 throw BridgeError(code: "INVALID_PARAMS", message: "windowId is required")
@@ -283,6 +309,7 @@ struct AgyMacOSBridgeCLI {
             return try AXMenuEngine.clickMenu(windowId: wid, pid: pid, path: path)
         case "screenshot":
             let wid = params.int("windowId")
+            let did = params.int("displayId")
             let maxDimension = params.int("maxDimension") ?? 1440
             var boxes: [AnnotationBox] = []
             if let rawAnn = params["annotations"]?.value as? [[String: Any]] {
@@ -296,7 +323,7 @@ struct AgyMacOSBridgeCLI {
                     }
                 }
             }
-            return try await CaptureEngine.capture(windowId: wid, annotations: boxes, zoomRect: nil, maxDimension: maxDimension)
+            return try await CaptureEngine.capture(windowId: wid, displayId: did, annotations: boxes, zoomRect: nil, maxDimension: maxDimension)
         case "zoom":
             guard let x = params.double("x"),
                   let y = params.double("y"),
@@ -305,10 +332,59 @@ struct AgyMacOSBridgeCLI {
                 throw BridgeError(code: "INVALID_PARAMS", message: "x, y, width, height are required for zoom")
             }
             let wid = params.int("windowId")
+            let did = params.int("displayId")
             return try await CaptureEngine.capture(
                 windowId: wid,
+                displayId: did,
                 annotations: [],
                 zoomRect: RectInfo(x: x, y: y, width: w, height: h)
+            )
+        case "ocr":
+            let wid = params.int("windowId")
+            let did = params.int("displayId")
+            let query = params.string("query")
+            let level = params.string("level") ?? "fast"
+            var region: RectInfo?
+            if let reg = params["region"]?.value as? [String: Any],
+               let rx = (reg["x"] as? NSNumber)?.doubleValue,
+               let ry = (reg["y"] as? NSNumber)?.doubleValue,
+               let rw = (reg["width"] as? NSNumber)?.doubleValue,
+               let rh = (reg["height"] as? NSNumber)?.doubleValue {
+                region = RectInfo(x: rx, y: ry, width: rw, height: rh)
+            }
+            return try await OCREngine.recognize(windowId: wid, displayId: did, region: region, query: query, level: level)
+        case "click_text":
+            try AbortState.shared.check()
+            guard let text = params.string("text") else {
+                throw BridgeError(code: "INVALID_PARAMS", message: "text is required")
+            }
+            let wid = params.int("windowId")
+            let did = params.int("displayId")
+            let exact = params.bool("exact") ?? false
+            let index = params.int("index") ?? 0
+            let level = params.string("level") ?? "accurate"
+            let button = params.string("button") ?? "left"
+            let count = params.int("count") ?? 1
+            let key = params.string("key")
+            var region: RectInfo?
+            if let reg = params["region"]?.value as? [String: Any],
+               let rx = (reg["x"] as? NSNumber)?.doubleValue,
+               let ry = (reg["y"] as? NSNumber)?.doubleValue,
+               let rw = (reg["width"] as? NSNumber)?.doubleValue,
+               let rh = (reg["height"] as? NSNumber)?.doubleValue {
+                region = RectInfo(x: rx, y: ry, width: rw, height: rh)
+            }
+            return try await OCREngine.clickText(
+                windowId: wid,
+                displayId: did,
+                text: text,
+                exact: exact,
+                index: index,
+                level: level,
+                region: region,
+                button: button,
+                count: count,
+                key: key
             )
         case "clipboard_read":
             return ["text": InputEngine.clipboardRead()]
@@ -320,15 +396,22 @@ struct AgyMacOSBridgeCLI {
             return ["ok": true]
         case "hud_show":
             let message = params.string("message") ?? "AGY Computer Use active · Press Esc to stop"
+            let ripple = params.bool("ripple") ?? true
             await MainActor.run {
+                HUDManager.shared.clickRippleEnabled = ripple
                 HUDManager.shared.show(message: message)
             }
             return ["ok": true]
         case "hud_hide":
             await MainActor.run {
+                HUDManager.shared.clickRippleEnabled = false
                 HUDManager.shared.hide()
             }
             return ["ok": true]
+        case "set_guard_takeover":
+            let enabled = params.bool("enabled") ?? true
+            AbortState.shared.setGuardTakeover(enabled)
+            return ["ok": true, "guardTakeover": enabled]
         case "clear_abort":
             AbortState.shared.reset()
             return ["ok": true]

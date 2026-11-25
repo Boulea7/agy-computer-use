@@ -1,7 +1,7 @@
 {
   "name": "agy-computer-use",
-  "version": "0.5.0",
-  "description": "Clean-room macOS Computer Use + Chrome Extension bridge deeply adapted for Google AntiGravity (persistent JS REPL + AX Diff + ScreenCaptureKit/SoM/Zoom)",
+  "version": "0.6.0",
+  "description": "Clean-room macOS Computer Use + Chrome Extension bridge deeply adapted for Google AntiGravity (persistent JS REPL + AX Diff + Vision OCR + MCP App Control Deck)",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
@@ -11,8 +11,9 @@
   "scripts": {
     "build:native": "bash scripts/build-native.sh",
     "build:app": "bash scripts/build-app-bundle.sh",
-    "build:ts": "tsc -p tsconfig.json",
-    "build": "npm run build:native && npm run build:ts",
+    "build:ts": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json",
+    "build:ui": "node scripts/build-ui.mjs",
+    "build": "npm run build:native && npm run build:ts && npm run build:ui",
     "test": "node --test dist-tests/tests/*.test.js",
     "test:ts": "tsc -p tsconfig.test.json && node --test dist-tests/tests/*.test.js",
     "bench": "node scripts/benchmark.mjs",
@@ -21,14 +22,16 @@
     "pair:chrome": "node scripts/install-chrome-native-host.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@modelcontextprotocol/sdk": "^1.12.0",
     "acorn": "^8.14.0",
     "ws": "^8.18.0",
-    "zod": "^3.24.0"
+    "zod": "^4.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/ws": "^8.5.14",
+    "esbuild": "^0.28.2",
     "typescript": "^5.7.0"
   },
   "engines": {

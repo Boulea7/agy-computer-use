@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import { ActionLog } from "../core/action-log.js";
 import { AXDiffStore, normalizeCDPAXTree, type CDPAXNode } from "../core/ax-diff.js";
 import { assertSafeBrowserUrl, assertSafeUploadFilePaths } from "../core/safety.js";
 import { persistScreenshot } from "../core/screenshots.js";
@@ -10,9 +11,12 @@ import { TabLocator, type CaptureClipFn, type CdpSendFn } from "./locators.js";
 import {
   buildAdaptiveSettleScript,
   buildWaitForScript,
+  buildWebMcpCallScript,
   READABLE_CONTENT_SCRIPT,
+  STRUCTURED_EXTRACT_SCRIPT,
   WEB_SOM_CLEANUP_SCRIPT,
   WEB_SOM_INJECT_SCRIPT,
+  WEBMCP_DISCOVER_SCRIPT,
 } from "./page-scripts.js";
 import { ChromeRelayServer } from "./relay-server.js";
 
@@ -33,13 +37,39 @@ export interface TabSessionContext {
   cdp: DirectCdpClient;
   axDiff: AXDiffStore;
   onImage?: (img: ImageOutput) => void;
+  actionLog?: ActionLog;
   onRemoved: (tabKey: string) => void;
 }
 
 export function createTabSession(ctx: TabSessionContext) {
-  const { handle, relay, cdp, axDiff, onImage, onRemoved } = ctx;
+  const { handle, relay, cdp, axDiff, onImage, actionLog, onRemoved } = ctx;
   const cdpFn: CdpSendFn = <T = unknown>(method: string, params: Record<string, unknown> = {}) =>
     ctx.sendCdp<T>(handle, method, params);
+
+  const tracked = async <T>(action: string, target: string | undefined, fn: () => Promise<T>): Promise<T> => {
+    const start = Date.now();
+    try {
+      const res = await fn();
+      actionLog?.record({
+        surface: "chrome",
+        action,
+        target: target ? `${target} (tab:${handle.tabId})` : `tab:${handle.tabId}`,
+        ok: true,
+        elapsedMs: Date.now() - start,
+      });
+      return res;
+    } catch (err) {
+      actionLog?.record({
+        surface: "chrome",
+        action,
+        target: target ? `${target} (tab:${handle.tabId})` : `tab:${handle.tabId}`,
+        ok: false,
+        elapsedMs: Date.now() - start,
+        detail: (err as Error).message,
+      });
+      throw err;
+    }
+  };
 
   const evalPage = async <T = unknown>(expression: string): Promise<T> => {
     const res = (await ctx.sendCdp(handle, "Runtime.evaluate", {
@@ -290,6 +320,86 @@ export function createTabSession(ctx: TabSessionContext) {
       const maxChars = opts.maxChars ?? 16_000;
       return await evalPage<string>(`(${READABLE_CONTENT_SCRIPT})(${Number(maxChars)})`);
     },
+
+    extract: async (opts: { maxTables?: number; maxRows?: number; maxLinks?: number } = {}) =>
+      tracked("extract", undefined, async () =>
+        await evalPage(`(${STRUCTURED_EXTRACT_SCRIPT})(${JSON.stringify(opts)})`)
+      ),
+
+    selectOption: async (
+      refOrSelector: string,
+      valueOrLabel: string,
+      opts: { settleMs?: number } = {}
+    ) =>
+      tracked("selectOption", refOrSelector, async () => {
+        const fnDecl = `function(targetVal) {
+          const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+          const options = Array.from(this.options || []);
+          const match = options.find((o) => o.value === targetVal)
+            || options.find((o) => norm(o.textContent) === norm(targetVal))
+            || options.find((o) => norm(o.textContent).toLowerCase().includes(norm(targetVal).toLowerCase()));
+          if (!match) {
+            throw new Error("Option not found: " + targetVal);
+          }
+          this.value = match.value;
+          match.selected = true;
+          this.dispatchEvent(new Event("input", { bubbles: true }));
+          this.dispatchEvent(new Event("change", { bubbles: true }));
+          return { value: match.value, text: norm(match.textContent) };
+        }`;
+
+        let objectId: string | undefined;
+        if (/^e\d+$/.test(refOrSelector)) {
+          const target = handle.refs.get(refOrSelector);
+          if (!target?.backendDOMNodeId) {
+            throw new Error(`Unknown or non-DOM ref '${refOrSelector}'. Call tab.ax.snapshot() first.`);
+          }
+          const resolved = (await ctx.sendCdp(handle, "DOM.resolveNode", {
+            backendNodeId: target.backendDOMNodeId,
+          })) as { object?: { objectId?: string } };
+          objectId = resolved.object?.objectId;
+        } else {
+          const evalRes = (await ctx.sendCdp(handle, "Runtime.evaluate", {
+            expression: `document.querySelector(${JSON.stringify(refOrSelector)})`,
+            returnByValue: false,
+          })) as { result?: { objectId?: string } };
+          objectId = evalRes.result?.objectId;
+        }
+        if (!objectId) {
+          throw new Error(`Select element not found for '${refOrSelector}'.`);
+        }
+
+        const res = (await ctx.sendCdp(handle, "Runtime.callFunctionOn", {
+          objectId,
+          arguments: [{ value: valueOrLabel }],
+          returnByValue: true,
+          functionDeclaration: fnDecl,
+        })) as {
+          result?: { value?: { value: string; text: string } };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        };
+        if (res.exceptionDetails) {
+          throw new Error(
+            res.exceptionDetails.exception?.description ??
+              res.exceptionDetails.text ??
+              `selectOption failed on '${refOrSelector}'`
+          );
+        }
+        await adaptiveSettle(opts.settleMs);
+        return res.result?.value;
+      }),
+
+    webmcp: () => ({
+      discover: async () =>
+        await evalPage<{
+          supported: boolean;
+          tools: Array<{ name: string; description?: string; inputSchema?: unknown }>;
+        }>(WEBMCP_DISCOVER_SCRIPT),
+      call: async <T = unknown>(name: string, input?: unknown): Promise<T> =>
+        await tracked("webmcp.call", name, async () =>
+          await evalPage<T>(buildWebMcpCallScript(name, input))
+        ),
+    }),
 
     waitFor: async (opts: {
       text?: string;
@@ -553,13 +663,46 @@ export function createTabSession(ctx: TabSessionContext) {
       click: async (
         ref: string,
         opts: { button?: "left" | "right" | "middle"; clickCount?: number; key?: string; settleMs?: number } = {}
-      ) => {
-        const { cx, cy } = await resolveDomBoxCenter(ref);
-        const modifiers = parseCdpModifiers(opts.key);
-        await dispatchMouse(cx, cy, opts.button ?? "left", opts.clickCount ?? 1, modifiers);
-        await adaptiveSettle(opts.settleMs);
-        return { clicked: ref, x: Math.round(cx), y: Math.round(cy) };
-      },
+      ) =>
+        tracked("ax.click", ref, async () => {
+          const cachedTarget = handle.refs.get(ref);
+          let resolvedRef = ref;
+          let healedFrom: string | undefined;
+          let center: { cx: number; cy: number };
+
+          try {
+            const box = await resolveDomBoxCenter(ref);
+            center = { cx: box.cx, cy: box.cy };
+          } catch (err) {
+            // Single-retry stale-ref self-healing when the DOM node was replaced with the same role + name.
+            if (cachedTarget && cachedTarget.name) {
+              await takeAxSnapshot({ disableDiff: true });
+              const candidates = [...handle.refs.values()].filter(
+                (t) =>
+                  t.role === cachedTarget.role &&
+                  t.name === cachedTarget.name &&
+                  t.backendDOMNodeId !== undefined
+              );
+              if (candidates.length === 1) {
+                resolvedRef = candidates[0].ref;
+                healedFrom = ref;
+                const box = await resolveDomBoxCenter(resolvedRef);
+                center = { cx: box.cx, cy: box.cy };
+              } else {
+                throw err;
+              }
+            } else {
+              throw err;
+            }
+          }
+
+          const modifiers = parseCdpModifiers(opts.key);
+          await dispatchMouse(center.cx, center.cy, opts.button ?? "left", opts.clickCount ?? 1, modifiers);
+          await adaptiveSettle(opts.settleMs);
+          return healedFrom
+            ? { clicked: resolvedRef, healedFrom, x: Math.round(center.cx), y: Math.round(center.cy) }
+            : { clicked: resolvedRef, x: Math.round(center.cx), y: Math.round(center.cy) };
+        }),
 
       setValue: async (ref: string, value: string) => {
         const target = handle.refs.get(ref);

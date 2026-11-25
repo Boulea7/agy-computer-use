@@ -1,3 +1,4 @@
+import { ActionLog } from "../core/action-log.js";
 import { AXDiffStore } from "../core/ax-diff.js";
 import { assertSafeBrowserUrl } from "../core/safety.js";
 import type { ChromeTabInfo, ImageOutput } from "../types.js";
@@ -15,7 +16,8 @@ export class ChromeBrowserClient {
     private readonly relay: ChromeRelayServer,
     private readonly cdp: DirectCdpClient,
     private readonly axDiff: AXDiffStore,
-    private readonly onImage?: (img: ImageOutput) => void
+    private readonly onImage?: (img: ImageOutput) => void,
+    private readonly actionLog?: ActionLog
   ) {
     this.relay.onEvent((event, data) => {
       if ((event === "tabDetached" || event === "tabClosed") && data && typeof data === "object") {
@@ -88,6 +90,7 @@ export class ChromeBrowserClient {
       cdp: this.cdp,
       axDiff: this.axDiff,
       onImage: this.onImage,
+      actionLog: this.actionLog,
       onRemoved: (tabKey) => this.removeClaimed(tabKey),
     });
   }
@@ -210,6 +213,7 @@ export class ChromeBrowserClient {
 
     return {
       status: () => this.getStatus(),
+      history: (limit = 30) => this.actionLog?.list({ surface: "chrome", limit }) ?? [],
       user: {
         openTabs,
         claimTab,

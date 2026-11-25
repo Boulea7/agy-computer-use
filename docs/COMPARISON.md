@@ -14,19 +14,18 @@ This document compares **11 major Computer Use & browser automation approaches**
 
 ## 2. 11-System Architectural Matrix
 
-| System / Project | Native macOS Apps | Real Logged-In Chrome | Persistent JS REPL Batching | Incremental AX Diff | High-DPI Crop (`zoom`) | Menu Bar & Background Keys | Distribution & License |
-|---|---|---|---|---|---|---|---|
-| **OpenAI Codex (`unified-computer-use` + `chrome`)** | Yes (`SkyComputerUseService`) | Yes (Native Messaging ext) | Yes (`cua_repl`, 3 tools) | Yes (`tab.ax.write`) | Partial (window shots) | Yes / Partial | Proprietary, requires ChatGPT.app |
-| **Claude Code (`computer_use` + Chrome)** | Yes (macOS preview) | Restricted (domain allow/blocklists) | No (per-turn batching) | No | Yes (`zoom` tool) | Hotkeys | Proprietary, Claude CLI/Desktop |
-| **AntiGravity Built-in (`browser` subagent)** | No | No (strips cookies/auth) | No | No | No | No | Built-in isolated browser |
-| **`steipete/Peekaboo`** | Yes (Swift 6 + SCK + AX) | No | No (CLI-first) | No | No (`see --annotate`) | Yes | Open-source MIT (macOS 15+) |
-| **`trycua/cua` (`cua-driver`)** | Yes (Rust, cross-OS) | No | No (~50 MCP tools) | No | No | Window-scoped | Open-source |
-| **`amontlabs/lcu`** | Yes (wraps Codex runtime) | No | Depends on harness | Reuses Codex | No | Reuses Codex | Open-source wrapper over proprietary ChatGPT.app |
-| **`microsoft/playwright-mcp` (Extension)** | No | Yes (Playwright ext) | No (granular MCP tools) | Full snapshots | No | No | Open-source Apache-2.0 |
-| **`ChromeDevTools/chrome-devtools-mcp`** | No | Needs debug port | No | No | No | No | Open-source |
-| **`BrowserMCP/mcp` / `anomalyco/browser-control`** | No | Yes (MV3 extension) | No | No | No | No | Open-source |
-| **`Browser-Use` / `Stagehand`** | No | Via CDP setup | SDK / custom loops | No | No | No | Open-source frameworks |
-| **`agy-computer-use` (v0.3)** | **Yes (`AGY Computer Use.app`)** | **Yes (MV3 Ext + Direct CDP)** | **Yes (`cua_exec`, 4 tools)** | **Yes (`AXDiffStore` w/ stable ref recycling)** | **Yes (`desktop.zoom`, `tab.zoom`, `locator.screenshot`)** | **Yes (`listMenus`/`clickMenu` + `postToPid`)** | **100% Clean-Room MIT** |
+| System / Project | Native macOS Apps | Real Logged-In Chrome | Persistent JS REPL Batching | Incremental AX Diff | Local Vision OCR / ClickText | Structured Extract / WebMCP | High-DPI Crop (`zoom`) | Interactive Safety & Audit Deck | License |
+|---|---|---|---|---|---|---|---|---|---|
+| **OpenAI Codex (`unified-computer-use` + `chrome`)** | Yes (`SkyComputerUseService`) | Yes (Native Messaging ext) | Yes (`cua_repl`, 3 tools) | Yes (`tab.ax.write`) | Partial | WebMCP aware | Partial (window shots) | Human interruption | Proprietary (ChatGPT.app) |
+| **Claude Code (`computer_use` + Chrome)** | Yes (macOS preview) | Restricted (domain lists) | No (per-turn batching) | No | Partial | No | Yes (`zoom` tool) | Permission prompts | Proprietary |
+| **AntiGravity Built-in (`browser` subagent)** | No | No (strips cookies/auth) | No | No | No | No | No | Origin prompts | Built-in isolated browser |
+| **`steipete/Peekaboo`** | Yes (Swift 6 + SCK + AX) | No | No (CLI-first) | No | No (`see --annotate`) | No | No | AppleScript/AX guards | Open-source MIT |
+| **`trycua/cua` (`cua-driver`)** | Yes (Rust, cross-OS) | No | No (~50 MCP tools) | No | External VLM | No | No | VM isolation | Open-source |
+| **`UI-TARS` / `Midscene` / `Stagehand`** | Partial (Desktop VLM / SDK) | CDP / SDK only | SDK loops | DOM/VLM grounding | VLM / OCR heavy | `extract()` / self-heal | Crop variants | Basic | Open-source |
+| **`microsoft/playwright-mcp` (Extension)** | No | Yes (Playwright ext) | No (granular MCP tools) | Full snapshots | No | No | No | No | Apache-2.0 |
+| **`ChromeDevTools/chrome-devtools-mcp`** | No | Needs debug port | No | No | No | No | No | No | Open-source |
+| **`BrowserMCP/mcp` / `anomalyco/browser-control`** | No | Yes (MV3 extension) | No | No | No | No | No | No | Open-source |
+| **`agy-computer-use` (v0.6.0)** | **Yes (`AGY Computer Use.app`)** | **Yes (MV3 Ext + Direct CDP)** | **Yes (`cua_exec`, 4 model tools)** | **Yes (`AXDiffStore` + stale-ref self-heal)** | **Yes (Apple Vision `ocr` / `clickText`)** | **Yes (`tab.extract()` + `tab.webmcp()`)** | **Yes (`desktop.zoom`, `tab.zoom`, `locator.screenshot`)** | **Yes (Policy + Ripple + Takeover + MCP App Deck)** | **100% Clean-Room MIT** |
 
 ---
 
@@ -36,23 +35,25 @@ Measured directly on **macOS 27.0.1 (`arm64`)**, **Node.js `v26.13.1`**, and **h
 
 ### macOS Native Bridge (`AGY Computer Use.app`)
 
-| Metric | v0.3 Baseline | **v0.5 Optimized** | Payload / Est. Tokens | Improvement |
+| Metric | v0.3 Baseline | **v0.6.0 Measured** | Payload / Est. Tokens | Improvement / Note |
 |---|---:|---:|---:|---|
 | `desktop.listWindows()` (5-run median) | 1.1 ms | **0.8 ms** | — | Parallel AX title enrichment + warm `serve` |
-| `desktop.getWindowState()` initial AX tree | 22.4 ms | **6.1 ms** | 2,606 chars (~652 tokens) | **-72.8% latency** (12 -> 1 Mach IPC via `CopyMultipleAttributeValues`) |
-| `desktop.getWindowState()` unchanged diff | 12.9 ms | **5.6 ms** | 148 chars (~37 tokens) | **-56.6% latency**, **94.3% token reduction** |
-| `ScreenCaptureKit` capture (`1440x810` JPEG) | 77.1 ms | **76.9 ms** | 171,824 bytes | Hardware-accelerated window/display capture |
+| `desktop.getWindowState()` initial AX tree | 22.4 ms | **6.1 ms** | 2,522 chars (~631 tokens) | **3.67x faster** (12 -> 1 Mach IPC via `CopyMultipleAttributeValues`) |
+| `desktop.getWindowState()` unchanged diff | 12.9 ms | **5.5 ms** | 148 chars (~37 tokens) | **94.1% token reduction** |
+| `ScreenCaptureKit` capture (`1440x810` JPEG) | 77.1 ms | **80.7 ms** | 142,614 bytes | Hardware-accelerated window/display capture |
+| **Apple Vision `desktop.ocr()` (fast)** | N/A | **98.0 ms** | **39 recognized items** | Local multi-script (EN/ZH/JA) without VLM screenshot tax |
 
 ### Google Chrome 158 (40-Row SaaS Dashboard Fixture)
 
-| Perception / Action Mode | v0.3 Baseline | **v0.5 Optimized** | Payload / Est. Tokens | Reduction / Speedup |
+| Perception / Action Mode | v0.3 Baseline | **v0.6.0 Measured** | Payload / Est. Tokens | Reduction / Speedup |
 |---|---:|---:|---:|---|
-| Raw CDP `Accessibility.getFullAXTree` JSON | 6.7 ms | 7.1 ms | 238,139 chars (~59,535 tokens) | Baseline (raw JSON) |
-| Pruned Compact AX (`tab.ax.snapshot`) | 7.5 ms | 8.2 ms | 22,557 chars (~5,640 tokens) | **-90.5% tokens** |
-| **Incremental AX Diff (after click mutation)** | 10.0 ms | **7.6 ms** | **468 chars (~117 tokens)** | **-99.8% tokens** (-97.9% vs compact) |
-| Readable Markdown (`tab.content()`) | 1.6 ms | **1.5 ms** | 971 chars (~243 tokens) | Best for article/docs reading |
-| Viewport JPEG Screenshot | 51.7 ms | 53.2 ms | 106,197 bytes | Optional `w1..wN` SoM overlay |
-| **Batched 5-step REPL turn** (`fill` + `click` + `waitFor` + `snapshot` + `network`) | 142.6 ms | **69.0 ms** | 1 MCP call | **2.07x faster (-51.6% latency)** via adaptive settle + `MutationObserver` |
+| Raw CDP `Accessibility.getFullAXTree` JSON | 6.7 ms | 6.2 ms | 238,139 chars (~59,535 tokens) | Baseline (raw JSON) |
+| Pruned Compact AX (`tab.ax.snapshot`) | 7.5 ms | 9.5 ms | 22,557 chars (~5,640 tokens) | **-90.5% tokens** |
+| **Incremental AX Diff (after click mutation)** | 10.0 ms | **7.7 ms** | **468 chars (~117 tokens)** | **-99.8% tokens** (-97.9% vs compact) |
+| Readable Markdown (`tab.content()`) | 1.6 ms | **1.0 ms** | 971 chars (~243 tokens) | Best for article/docs reading |
+| **Structured Data (`tab.extract()`)** | N/A | **1.0 ms** | 1 table x 40 rows | Deterministic JSON tables, headings, fields & links |
+| Viewport JPEG Screenshot | 51.7 ms | **30.3 ms** | 106,197 bytes | Optional `w1..wN` SoM overlay |
+| **Batched 5-step REPL turn** (`fill` + `click` + `waitFor` + `snapshot` + `network`) | 142.6 ms | **63.3 ms** | 1 MCP call | **2.25x faster (-55.6% latency)** via adaptive settle + `MutationObserver` |
 
 Reproduce anytime on your own machine:
 

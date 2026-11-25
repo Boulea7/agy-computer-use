@@ -159,6 +159,7 @@ async function main() {
     }
 
     let macScreenshotMetrics = null;
+    let macOcrMetrics = null;
     if (macStatus.screenRecording) {
       const t0 = performance.now();
       const shot = await desktop.screenshot({ emit: false });
@@ -170,6 +171,21 @@ async function main() {
         height: shot.height,
         jpegBytes: Buffer.from(shot.base64, "base64").length,
       };
+
+      const targetWin =
+        windows.find((w) => w.title && w.bounds && w.bounds.width >= 300 && w.bounds.height >= 200) ||
+        windows.find((w) => w.title) ||
+        windows[0];
+      if (targetWin) {
+        const tOcr = performance.now();
+        const ocrRes = await desktop.ocr({ windowId: targetWin.id, level: "fast" });
+        const ocrMs = performance.now() - tOcr;
+        macOcrMetrics = {
+          ms: Number(ocrMs.toFixed(1)),
+          engineMs: Number((ocrRes.elapsedMs ?? ocrMs).toFixed(1)),
+          items: (ocrRes.items || []).length,
+        };
+      }
     }
 
     // 2. Real Headless Google Chrome Benchmarks
@@ -217,6 +233,11 @@ async function main() {
     const md = await tab.content();
     const mdMs = performance.now() - tMd0;
 
+    // Structured data extract()
+    const tExt0 = performance.now();
+    const extracted = await tab.extract();
+    const extMs = performance.now() - tExt0;
+
     // Batched 5-step REPL turn
     const tRepl0 = performance.now();
     await repl.execute(`
@@ -244,6 +265,7 @@ async function main() {
         listWindowsMedianMs: Number(median(listWinLatencies).toFixed(1)),
         axSnapshot: macSnapshotMetrics,
         screenCaptureKit: macScreenshotMetrics,
+        visionOcr: macOcrMetrics,
       },
       chrome158_40RowDashboard: {
         rawCdpAxJson: {
@@ -269,6 +291,11 @@ async function main() {
           ms: Number(mdMs.toFixed(1)),
           chars: md.length,
           estTokens: estTokens(md.length),
+        },
+        structuredExtract: {
+          ms: Number(extMs.toFixed(1)),
+          tables: (extracted.tables || []).length,
+          rows: (extracted.tables?.[0]?.rows || []).length,
         },
         jpegScreenshot: {
           ms: Number(webShotMs.toFixed(1)),

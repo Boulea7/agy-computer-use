@@ -7,6 +7,8 @@ final class AbortState: @unchecked Sendable {
     static let shared = AbortState()
     private let lock = NSLock()
     private var aborted = false
+    private var guardTakeover = false
+    private var lastAgentPointer: CGPoint?
 
     private init() {}
 
@@ -19,6 +21,22 @@ final class AbortState: @unchecked Sendable {
     func reset() {
         lock.lock()
         aborted = false
+        lastAgentPointer = nil
+        lock.unlock()
+    }
+
+    func setGuardTakeover(_ enabled: Bool) {
+        lock.lock()
+        guardTakeover = enabled
+        if !enabled {
+            lastAgentPointer = nil
+        }
+        lock.unlock()
+    }
+
+    func recordAgentPointer(_ pt: CGPoint) {
+        lock.lock()
+        lastAgentPointer = pt
         lock.unlock()
     }
 
@@ -38,6 +56,22 @@ final class AbortState: @unchecked Sendable {
         if isAborted() {
             throw BridgeError(code: "USER_ABORTED", message: "Computer Use cancelled by Escape key.")
         }
+
+        lock.lock()
+        let shouldGuard = guardTakeover
+        let prev = lastAgentPointer
+        lock.unlock()
+
+        if shouldGuard, let prev, let current = CGEvent(source: nil)?.location {
+            let dist = hypot(Double(current.x - prev.x), Double(current.y - prev.y))
+            if dist > 80.0 {
+                trigger()
+                throw BridgeError(
+                    code: "USER_INTERRUPTED",
+                    message: "Pointer moved manually by user (\(Int(dist))px); halting Computer Use."
+                )
+            }
+        }
     }
 }
 
@@ -46,8 +80,11 @@ final class HUDManager {
     static let shared = HUDManager()
     private var panel: NSPanel?
     private var label: NSTextField?
+    private var ripplePanel: NSPanel?
+    private var rippleTimer: Timer?
     private var keyMonitor: Any?
     private var initialized = false
+    var clickRippleEnabled = false
 
     private init() {}
 
@@ -125,5 +162,50 @@ final class HUDManager {
 
     func hide() {
         panel?.orderOut(nil)
+        ripplePanel?.orderOut(nil)
+    }
+
+    func showClickRipple(at globalCGPoint: CGPoint) {
+        guard clickRippleEnabled, ProcessInfo.processInfo.environment["AGY_CUA_DISABLE_HUD"] != "1" else { return }
+        ensureAppInitialized()
+
+        if ripplePanel == nil {
+            let rp = NSPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 28, height: 28),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            rp.isFloatingPanel = true
+            rp.level = .screenSaver
+            rp.ignoresMouseEvents = true
+            rp.isOpaque = false
+            rp.backgroundColor = .clear
+            rp.hasShadow = false
+            rp.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+
+            let ring = NSView(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+            ring.wantsLayer = true
+            ring.layer?.cornerRadius = 14
+            ring.layer?.borderWidth = 2.5
+            ring.layer?.borderColor = NSColor.systemOrange.withAlphaComponent(0.9).cgColor
+            ring.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.18).cgColor
+            rp.contentView = ring
+            ripplePanel = rp
+        }
+
+        // Convert top-left CoreGraphics display coords into bottom-left Cocoa coords relative to primary screen.
+        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
+        let cocoaX = Double(globalCGPoint.x) - 14.0
+        let cocoaY = primaryHeight - Double(globalCGPoint.y) - 14.0
+
+        ripplePanel?.setFrameOrigin(NSPoint(x: cocoaX, y: cocoaY))
+        ripplePanel?.orderFrontRegardless()
+        rippleTimer?.invalidate()
+        rippleTimer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.ripplePanel?.orderOut(nil)
+            }
+        }
     }
 }

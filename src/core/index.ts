@@ -1,3 +1,10 @@
+export { ActionLog, type ActionAuditEntry, type AuditSurface } from "./action-log.js";
+export {
+  assertAppAllowed,
+  checkAppAccess,
+  getAppPolicyFilePath,
+  type AppPolicyFile,
+} from "./app-policy.js";
 export {
   AXDiffStore,
   normalizeCDPAXTree,

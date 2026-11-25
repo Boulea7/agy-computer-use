@@ -196,3 +196,92 @@ export function buildWaitForScript(
     timer = setTimeout(() => finish(matches()), ${chunkMs});
   })`;
 }
+
+/**
+ * Extract structured page data (headings, tables, forms, links) for deterministic
+ * reading and extraction without parsing raw HTML or oversized AX dumps.
+ */
+export const STRUCTURED_EXTRACT_SCRIPT = `((opts = {}) => {
+  const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+  const maxTables = opts.maxTables || 10;
+  const maxRows = opts.maxRows || 40;
+  const maxLinks = opts.maxLinks || 40;
+
+  const headings = Array.from(document.querySelectorAll("h1, h2, h3")).slice(0, 30).map((h) => ({
+    level: Number(h.tagName.slice(1)),
+    text: norm(h.innerText || h.textContent),
+  })).filter((h) => h.text);
+
+  const tables = Array.from(document.querySelectorAll("table")).slice(0, maxTables).map((tbl) => {
+    const headerCells = Array.from(tbl.querySelectorAll("thead th, tr:first-child th"));
+    const headers = headerCells.map((th) => norm(th.innerText || th.textContent));
+    const explicitBody = Array.from(tbl.querySelectorAll("tbody tr"));
+    const bodyRows = explicitBody.length > 0
+      ? explicitBody.slice(0, maxRows)
+      : Array.from(tbl.querySelectorAll("tr")).slice(headerCells.length ? 1 : 0, maxRows + 1);
+    const rows = bodyRows.map((tr) =>
+      Array.from(tr.querySelectorAll("td, th")).map((c) => norm(c.innerText || c.textContent))
+    ).filter((r) => r.length > 0);
+    return { headers, rows };
+  });
+
+  const extractField = (el) => {
+    const id = el.id || "";
+    const lbl = id ? document.querySelector('label[for="' + CSS.escape(id) + '"]') : el.closest("label");
+    const label = norm(lbl?.textContent || el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.name || "");
+    const base = {
+      tag: el.tagName.toLowerCase(),
+      id: id || undefined,
+      type: el.type || el.tagName.toLowerCase(),
+      name: el.name || undefined,
+      label: label || undefined,
+      required: Boolean(el.required),
+      value: el.type === "password" ? "[REDACTED]" : (el.value || ""),
+    };
+    if (el.tagName === "SELECT") {
+      base.options = Array.from(el.options).slice(0, 25).map((o) => ({ value: o.value, text: norm(o.textContent), selected: o.selected }));
+    }
+    return base;
+  };
+
+  const forms = Array.from(document.querySelectorAll("form")).slice(0, 10).map((form) => ({
+    id: form.id || undefined,
+    action: form.getAttribute("action") || undefined,
+    method: (form.getAttribute("method") || "get").toLowerCase(),
+    fields: Array.from(form.querySelectorAll("input, textarea, select")).slice(0, 30).map(extractField),
+  }));
+
+  const fields = Array.from(document.querySelectorAll("input, textarea, select")).slice(0, 50).map(extractField);
+
+  const links = Array.from(document.querySelectorAll("a[href]")).slice(0, maxLinks).map((a) => ({
+    text: norm(a.innerText || a.textContent),
+    href: a.href,
+  })).filter((l) => l.text || l.href);
+
+  return { title: document.title, url: location.href, headings, tables, forms, fields, links };
+})`;
+
+export const WEBMCP_DISCOVER_SCRIPT = `(() => {
+  const mc = navigator.modelContext;
+  if (!mc) return { supported: false, tools: [] };
+  const rawTools = Array.isArray(mc.tools) ? mc.tools : typeof mc.getTools === "function" ? mc.getTools() : [];
+  const tools = Array.from(rawTools || []).map((t) => ({
+    name: String(t.name || ""),
+    description: t.description ? String(t.description) : undefined,
+    inputSchema: t.inputSchema || undefined,
+  })).filter((t) => t.name);
+  return { supported: true, tools };
+})()`;
+
+export function buildWebMcpCallScript(name: string, input: unknown): string {
+  return `(async () => {
+    const mc = navigator.modelContext;
+    if (!mc) throw new Error("Page does not expose navigator.modelContext (WebMCP).");
+    const tools = Array.isArray(mc.tools) ? mc.tools : typeof mc.getTools === "function" ? mc.getTools() : [];
+    const target = Array.from(tools || []).find((t) => t && t.name === ${JSON.stringify(name)});
+    if (!target || typeof target.execute !== "function") {
+      throw new Error("WebMCP tool not found: " + ${JSON.stringify(name)});
+    }
+    return await target.execute(${JSON.stringify(input ?? {})});
+  })()`;
+}

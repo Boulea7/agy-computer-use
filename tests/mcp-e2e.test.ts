@@ -42,18 +42,41 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
   try {
     const listed = await client.listTools();
     const names = listed.tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ["cua_end_turn", "cua_exec", "cua_reset", "cua_status"]);
+    assert.deepEqual(names, ["cua_deck_action", "cua_end_turn", "cua_exec", "cua_reset", "cua_status"]);
+
+    const statusTool = listed.tools.find((t) => t.name === "cua_status") as
+      | { _meta?: { ui?: { resourceUri?: string }; [key: string]: unknown } }
+      | undefined;
+    assert.equal(statusTool?._meta?.ui?.resourceUri, "ui://agy-cua/control-deck.html");
+
+    const deckTool = listed.tools.find((t) => t.name === "cua_deck_action") as
+      | { _meta?: { ui?: { visibility?: string[] } } }
+      | undefined;
+    assert.deepEqual(deckTool?._meta?.ui?.visibility, ["app"]);
+
+    const uiResource = await client.readResource({ uri: "ui://agy-cua/control-deck.html" });
+    assert.ok(uiResource.contents.length >= 1);
+    const uiHtml = uiResource.contents[0] as { mimeType?: string; text?: string };
+    assert.equal(uiHtml.mimeType, "text/html;profile=mcp-app");
+    assert.match(uiHtml.text ?? "", /AGY CUA Control Deck/);
 
     const statusRes = await client.callTool({ name: "cua_status", arguments: {} });
     const statusText = getFirstText(statusRes);
     const statusJson = JSON.parse(statusText) as {
+      version: string;
       desktop: { axTrusted: boolean; osVersion: string };
+      displays: Array<{ id: number; width: number; height: number }>;
       chrome: { backend: string };
     };
+    assert.equal(statusJson.version, "0.6.0");
     assert.equal(typeof statusJson.desktop.axTrusted, "boolean");
     assert.ok(statusJson.desktop.osVersion.length > 0);
+    assert.ok(Array.isArray(statusJson.displays));
 
-    // Live Swift bridge execution + abort flag + REPL persistence across turns.
+    const structuredStatus = (statusRes as { structuredContent?: { version?: string } }).structuredContent;
+    assert.equal(structuredStatus?.version, "0.6.0");
+
+    // Live Swift bridge execution + abort flag + multi-display + OCR + REPL persistence across turns.
     const exec1 = await client.callTool({
       name: "cua_exec",
       arguments: {
@@ -61,9 +84,12 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
           await desktop.clearAbort();
           const st = await desktop.status();
           const abortCheck = await desktop.isAborted();
+          const displays = await desktop.listDisplays();
           const apps = await desktop.listApps();
           const wins = await desktop.listWindows();
           let menuApp = null;
+          let ocrItems = -1;
+          let ocrElapsedMs = -1;
           if (wins.length > 0) {
             try {
               const m = await desktop.listMenus({ windowId: wins[0].id, maxDepth: 1 });
@@ -71,13 +97,27 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
             } catch {
               menuApp = "unavailable";
             }
+            if (st.screenRecording) {
+              try {
+                const ocrRes = await desktop.ocr({ windowId: wins[0].id, level: "fast" });
+                ocrItems = ocrRes.items.length;
+                ocrElapsedMs = ocrRes.elapsedMs;
+              } catch {
+                ocrItems = -2;
+              }
+            }
           }
+          const deskHist = desktop.history(10);
           ({
             axTrusted: st.axTrusted,
             aborted: abortCheck.aborted,
+            displayCount: displays.length,
             appCount: apps.length,
             winCount: wins.length,
             menuApp,
+            ocrItems,
+            ocrElapsedMs,
+            deskHistoryLen: deskHist.length,
             titledWindows: wins.filter((w) => w.title && w.title.length > 0).length
           })
         `,
@@ -86,6 +126,19 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
     const text1 = getFirstText(exec1);
     assert.match(text1, /"appCount":/);
     assert.match(text1, /"aborted": false/);
+    assert.match(text1, /"displayCount": \d+/);
+
+    const deckRefreshRes = await client.callTool({
+      name: "cua_deck_action",
+      arguments: { action: "refresh" },
+    });
+    const deckStructured = (deckRefreshRes as {
+      structuredContent?: { actionHistory?: Array<{ action: string }> };
+    }).structuredContent;
+    assert.ok(
+      (deckStructured?.actionHistory?.length ?? 0) >= 2,
+      "Expected actionHistory entries after cua_exec and cua_deck_action"
+    );
 
     const exec2 = await client.callTool({
       name: "cua_exec",

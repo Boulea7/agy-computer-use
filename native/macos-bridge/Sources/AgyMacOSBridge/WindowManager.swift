@@ -283,4 +283,63 @@ enum WindowManager {
         }
         return win
     }
+
+    static func listDisplays() -> [DisplayInfo] {
+        let mainId = CGMainDisplayID()
+        let screens = NSScreen.screens
+        var out: [DisplayInfo] = []
+        for (idx, screen) in screens.enumerated() {
+            guard let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                continue
+            }
+            let cgId = CGDirectDisplayID(num.uint32Value)
+            let cgBounds = CGDisplayBounds(cgId)
+            out.append(
+                DisplayInfo(
+                    id: Int(cgId),
+                    name: screen.localizedName,
+                    x: Double(cgBounds.origin.x),
+                    y: Double(cgBounds.origin.y),
+                    width: Double(cgBounds.size.width),
+                    height: Double(cgBounds.size.height),
+                    scale: Double(screen.backingScaleFactor),
+                    isMain: cgId == mainId || idx == 0 && screens.count == 1
+                )
+            )
+        }
+        return out
+    }
+
+    static func setWindowFrame(windowId: Int, x: Double?, y: Double?, width: Double?, height: Double?) throws -> WindowInfo {
+        let win = try getWindow(windowId: windowId)
+        let axWin = try findAXWindow(for: win)
+
+        if x != nil || y != nil {
+            var pt = CGPoint(x: x ?? win.bounds.x, y: y ?? win.bounds.y)
+            if let posVal = AXValueCreate(.cgPoint, &pt) {
+                AXUIElementSetAttributeValue(axWin, kAXPositionAttribute as CFString, posVal)
+            }
+        }
+        if width != nil || height != nil {
+            var sz = CGSize(width: width ?? win.bounds.width, height: height ?? win.bounds.height)
+            if let szVal = AXValueCreate(.cgSize, &sz) {
+                AXUIElementSetAttributeValue(axWin, kAXSizeAttribute as CFString, szVal)
+            }
+        }
+        return try getWindow(windowId: windowId)
+    }
+
+    static func minimizeWindow(windowId: Int, minimized: Bool) throws -> [String: Any] {
+        let win = try getWindow(windowId: windowId)
+        let axWin = try findAXWindow(for: win)
+        let err = AXUIElementSetAttributeValue(
+            axWin,
+            kAXMinimizedAttribute as CFString,
+            minimized ? kCFBooleanTrue : kCFBooleanFalse
+        )
+        if err != .success {
+            throw BridgeError(code: "MINIMIZE_FAILED", message: "Failed to set kAXMinimizedAttribute (AXError=\(err.rawValue)).")
+        }
+        return ["ok": true, "windowId": windowId, "minimized": minimized]
+    }
 }

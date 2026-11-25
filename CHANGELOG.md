@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-11-26
+
+### Added & Improved
+- **Local Apple Vision OCR & Text-Based Clicking** (`native/macos-bridge/Sources/AgyMacOSBridge/OCREngine.swift`):
+  - Added `desktop.ocr({ windowId, displayId, region, query, level })` (`en-US`, `zh-Hans`, `zh-Hant`, `ja-JP`) returning top-left UI coordinates (`98.0 ms` end-to-end / `39` items recognized on live desktop window) and `desktop.clickText({ windowId, text, exact, index })` for canvas/custom/non-AX UIs without Vision LLM screenshot bloat.
+- **Multi-Display Awareness & Window Ergonomics** (`WindowManager.swift`, `CaptureEngine.swift`, `macos-client.ts`):
+  - Added `desktop.listDisplays()`, `displayId` routing for `screenshot()` / `zoom()` / `ocr()` / `clickText()`, `desktop.setWindowFrame()`, and `desktop.minimizeWindow()`.
+- **Human-Agent Safety & Visual Feedback** (`HUDController.swift`, `InputEngine.swift`, `src/core/app-policy.ts`, `src/core/action-log.ts`):
+  - **Human Mouse Takeover Guard** (`guardTakeover` + `desktop.setGuardTakeover`): detects manual cursor drift (>80px) outside agent moves and raises `USER_INTERRUPTED` alongside global `Esc` abort (`USER_ABORTED`).
+  - **Click Ripple Indicator**: HUD overlay renders a brief 220ms translucent orange ripple at synthetic click coordinates.
+  - **Fail-Closed Sensitive App Policy**: Blocks password managers (1Password, Apple Passwords, Keychain Access, Bitwarden, KeePassXC) by default with `policy.json` (`allowApps`/`denyApps`) overrides (`SENSITIVE_APP_BLOCKED`).
+  - **Sanitized Action Audit Ring Buffer (`ActionLog`)**: Unified 200-entry redacted ring buffer exposed via `desktop.history()`, `chrome.history()`, and `cua_status` (`actionHistory`, `actionStats`).
+- **Web Extraction, WebMCP & Stale-Ref Self-Healing** (`src/chrome/page-scripts.ts`, `src/chrome/tab-session.ts`):
+  - Added `tab.extract()` (structured headings, tables [`1.0 ms` on 40-row fixture], forms, standalone fields, links), `tab.selectOption()`, `tab.webmcp().discover()` & `.call()` (`navigator.modelContext`), and single-retry stale-ref self-healing in `tab.ax.click()` when a cached DOM node is replaced with matching role+name.
+- **AntiGravity Interactive MCP App Control Deck (`src/ui/` + `ui://agy-cua/control-deck.html`)**:
+  - Built self-contained strict-CSP single-file HTML bundle (`dist/ui/control-deck.html`, `text/html;profile=mcp-app`) powered by `@modelcontextprotocol/ext-apps` + `esbuild`, attached to `cua_status` (`aux_pane` entrypoint `"CUA Control Deck"` + `structuredContent`) and app-only `cua_deck_action` (`Refresh`, `Hide HUD`, `Clear Abort`, `Release Chrome Tabs`).
+- **Verification**: Expanded test suite to 22 tests (`tests/app-policy-and-log.test.ts` + updated `chrome-cdp-real.test.ts` + `mcp-e2e.test.ts`); all 22 tests passing.
+
 ## [0.5.0] - 2026-11-26
 
 ### Changed & Optimized

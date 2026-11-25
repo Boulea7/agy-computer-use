@@ -14,15 +14,16 @@ flowchart LR
     subgraph Core["Persistent Core Runtime"]
         REPL["Persistent VM REPL (acorn AST)"]
         AX["AXDiffStore (Prune + Stable Refs + Diff)"]
-        Safety["Safety Guards (URL / Upload / Redaction)"]
+        Safety["Safety Guards (URL / Upload / App Policy / ActionLog)"]
+        UI["MCP App Control Deck (ui://agy-cua/control-deck.html)"]
     end
 
     Server --> Core
 
     Core -->|"NDJSON stdio (warm serve)"| Swift["AGY Computer Use.app (Swift 6 arm64)"]
-    Swift --> AXUI["AXUIElement + MenuBar + SnapshotStore"]
-    Swift --> SCK["ScreenCaptureKit + SoM + 2x Zoom"]
-    Swift --> CGE["CGEvent (Foreground + postToPid) + HUD/Esc"]
+    Swift --> AXUI["AXUIElement + MenuBar + Displays + SnapshotStore"]
+    Swift --> SCK["ScreenCaptureKit + Vision OCR + SoM + 2x Zoom"]
+    Swift --> CGE["CGEvent (Foreground + postToPid) + Ripple + Takeover Guard"]
 
     Core -->|"WS 127.0.0.1:18792 (256-bit token)"| Ext["AGY Chrome Bridge MV3 (chrome.debugger)"]
     Ext -->|"Native Messaging (4B LE framing)"| NM["native-host.js"]
@@ -49,26 +50,28 @@ flowchart LR
 - Runs in persistent `serve` mode with `RunLoop.main.run()` on the OS main thread and stdin reading on a dedicated worker thread, enabling:
   - `AXUIElement` tree capture & `snapshotId`-bound actions (`ax_click`, `ax_set_value`, `ax_action`)
   - `AXMenuBar` inspection (`list_menus`, `click_menu`) with 150ms per-app messaging timeouts
-  - `CGWindowList` + AX title enrichment even when `screenRecording == false`
-  - `ScreenCaptureKit` JPEG capture (`maxDimension: 1440`), Set-of-Mark overlays, and 2x `zoom(rect)`
-  - Non-activating floating HUD (`NSPanel`) + global `Esc` abort (`AbortState`) + optional `CGEvent.postToPid` background keystrokes.
+  - `CGWindowList` + `NSScreen` multi-display inventory (`list_displays`), `set_window_frame`, `minimize_window`, and AX title enrichment even when `screenRecording == false`
+  - `ScreenCaptureKit` JPEG capture (`maxDimension: 1440`), `displayId` targeting, Set-of-Mark overlays, 2x `zoom(rect)`, and local Apple `Vision` (`VNRecognizeTextRequest` EN/ZH-Hans/ZH-Hant/JA) `ocr` + `click_text`
+  - Non-activating floating HUD (`NSPanel`), 220ms orange click ripple indicator, global `Esc` abort (`AbortState`), Human Mouse Takeover Guard (`USER_INTERRUPTED` when manual pointer moves >80px outside agent motion), and optional `CGEvent.postToPid` background keystrokes.
 
 ### 2.4 Dual-Mode Chrome Bridge (`src/chrome/` + `packages/chrome-extension/`)
 - **Mode A (Recommended)**: Unpacked MV3 extension `AGY Chrome Bridge` maintains a resilient WebSocket connection to `ws://127.0.0.1:<port>/ext?token=<token>` kept alive by `chrome.alarms` + 20s heartbeats, with zero-copy auto-pairing over Chrome Native Messaging (`com.boulea7.agy_chrome_bridge`).
 - **Mode B (Direct CDP Fallback)**: Automatically connects to `AGY_CUA_CDP_URL`, `http://127.0.0.1:9222`, or Chrome's `DevToolsActivePort` when no extension is attached.
-- **Shared Tab Surface**: Both transports share `TabLocator` (Shadow DOM piercing + trusted `Input.dispatchMouseEvent` + element `screenshot()`), `tab.ax.snapshot/write`, `tab.waitFor`, `tab.content()`, `tab.setInputFiles()`, `tab.frames()` / `tab.evalInFrame()`, `tab.network()` (with sensitive query redaction and zero header/cookie capture), `tab.getDialog()` / `tab.handleDialog()`, `tab.drag()`, and `tab.zoom()`.
+- **Shared Tab Surface**: Both transports share `TabLocator` (Shadow DOM piercing + trusted `Input.dispatchMouseEvent` + element `screenshot()`), `tab.ax.snapshot/write`, single-retry stale-ref self-healing in `tab.ax.click()`, `tab.waitFor`, `tab.content()`, structured `tab.extract()` (tables/headings/forms/fields/links), `tab.selectOption()`, `tab.webmcp().discover()/call()` (`navigator.modelContext`), `tab.setInputFiles()`, `tab.frames()` / `tab.evalInFrame()`, `tab.network()` (with sensitive query redaction and zero header/cookie capture), `tab.getDialog()` / `handleDialog()`, `tab.drag()`, and `tab.zoom()`.
 
-### 2.5 Cross-Surface Multiplexing & Failover (`v0.4.0`)
+### 2.5 Cross-Surface Multiplexing & MCP App Control Deck (`v0.4.0`–`v0.6.0`)
 - **Primary / Peer Chrome Relay**: The first running MCP process binds `127.0.0.1:18792` (`role: "primary"`), serving both `/ext` (MV3 extension) and `/peer` (sibling `agy_cua` servers from CLI/IDE/SDK). Secondary processes attach to `/peer` (`role: "peer"`, `state: "proxied"`) and automatically promote to Primary with jittered backoff if the Primary shuts down.
 - **Per-PID IPC Sockets**: Each server binds `~/.config/agy-computer-use/sockets/mcp-<pid>.sock` after pruning dead PIDs; `on-stop.sh` broadcasts `end_turn` across all live sockets without interfering with sibling sessions.
 - **Minimal-PATH GUI Launchers**: `antigravity-plugin/scripts/launch-mcp.sh` and `hooks/on-stop.sh` probe `mise`, `nvm`, Homebrew, and `/usr/bin` paths so Electron GUI hosts (`Antigravity.app`, `Antigravity IDE.app`) start reliably without interactive shell init.
+- **Interactive Control Deck MCP App (`src/ui/` -> `ui://agy-cua/control-deck.html`)**: Bundled into a single self-contained strict-CSP HTML file (`text/html;profile=mcp-app`) via `esbuild` + `@modelcontextprotocol/ext-apps`. Exposed on `cua_status` (`aux_pane` entrypoint + `structuredContent`) with app-only `cua_deck_action` (`refresh`, `hide_hud`, `clear_abort`, `release_tabs`) and unified 200-entry `ActionLog` audit history.
 
 ---
 
 ## 3. Security Boundaries
 
 1. **Localhost-only pairing**: Relay listens strictly on `127.0.0.1`; pairing tokens are 256-bit random hex strings stored at `~/.config/agy-computer-use/pairing.json` (`0600`) and verified with `crypto.timingSafeEqual`.
-2. **Fail-closed `claimTab`**: Rejects any tab whose live `url` or `title` drifted from the snapshot returned by `chrome.user.openTabs()`.
-3. **Blocked schemes & protected paths**: Blocks `chrome://`, `chrome-extension://`, `devtools://`, `javascript:`, `data:`, and system `file://` URLs; `setInputFiles` blocks `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/agy-computer-use`, `~/.codex`, `~/.claude`, `~/.gemini`, `/System`, `/Library`, and `/etc`.
-4. **Sanitized telemetry**: Network logs drop `Authorization`/`Cookie`/`Set-Cookie` headers and bodies, and redact sensitive query parameters (`token`, `api_key`, `secret`, `auth`, `password`, etc.).
-5. **Policy guardrails**: AntiGravity rules & `cua-operator` prohibit solving CAPTCHAs/anti-bot checks or executing payments/credential entries/destructive actions without explicit human approval.
+2. **Fail-closed `claimTab` & Sensitive App Policy**: Rejects any tab whose live `url` or `title` drifted from `chrome.user.openTabs()`, and blocks password managers (`1Password`, Apple `Passwords`/`密码`, `Keychain Access`, `Bitwarden`, `KeePassXC`) by default unless explicitly permitted in `~/.config/agy-computer-use/policy.json`.
+3. **Human Control Priority**: Pressing `Esc` (`USER_ABORTED`) or moving the mouse away from the agent cursor (`USER_INTERRUPTED`) halts automated desktop input cleanly.
+4. **Blocked schemes & protected paths**: Blocks `chrome://`, `chrome-extension://`, `devtools://`, `javascript:`, `data:`, and system `file://` URLs; `setInputFiles` blocks `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/agy-computer-use`, `~/.codex`, `~/.claude`, `~/.gemini`, `/System`, `/Library`, and `/etc`.
+5. **Sanitized telemetry & Audit Log**: Network logs drop `Authorization`/`Cookie`/`Set-Cookie` headers and bodies, while `ActionLog` redacts sensitive tokens, cookies, and query parameters (`token`, `api_key`, `secret`, `auth`, `password`, etc.).
+6. **Policy guardrails**: AntiGravity rules & `cua-operator` prohibit solving CAPTCHAs/anti-bot checks or executing payments/credential entries/destructive actions without explicit human approval.
