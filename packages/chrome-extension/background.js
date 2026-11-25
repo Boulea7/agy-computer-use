@@ -243,9 +243,7 @@ async function attachAndEnableDebugger(tabId, url, title) {
     dialog: null,
   });
   const domains = ["Accessibility.enable", "DOM.enable", "Page.enable", "Runtime.enable", "Log.enable", "Network.enable"];
-  for (const method of domains) {
-    await chrome.debugger.sendCommand({ tabId }, method, {});
-  }
+  await Promise.all(domains.map((method) => chrome.debugger.sendCommand({ tabId }, method, {})));
   await updateBadge();
 }
 

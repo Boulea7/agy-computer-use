@@ -36,23 +36,23 @@ Measured directly on **macOS 27.0.1 (`arm64`)**, **Node.js `v26.13.1`**, and **h
 
 ### macOS Native Bridge (`AGY Computer Use.app`)
 
-| Metric | Measured Latency | Payload | Est. Tokens (`chars/4`) | Notes |
+| Metric | v0.3 Baseline | **v0.5 Optimized** | Payload / Est. Tokens | Improvement |
 |---|---:|---:|---:|---|
-| `desktop.listWindows()` (5-run median) | **1.1 ms** | — | — | Warm persistent `serve` daemon |
-| `desktop.getWindowState()` initial AX tree | **22.4 ms** | 2,103 chars | ~526 tokens | Structured AX controls + bounds |
-| `desktop.getWindowState()` unchanged diff | **12.9 ms** | 131 chars | ~33 tokens | **93.8% reduction** vs initial tree |
-| `ScreenCaptureKit` capture (`1440x810` JPEG) | **77.1 ms** | 74,371 bytes | Visual on demand | Hardware-accelerated window/display capture |
+| `desktop.listWindows()` (5-run median) | 1.1 ms | **0.8 ms** | — | Parallel AX title enrichment + warm `serve` |
+| `desktop.getWindowState()` initial AX tree | 22.4 ms | **6.1 ms** | 2,606 chars (~652 tokens) | **-72.8% latency** (12 -> 1 Mach IPC via `CopyMultipleAttributeValues`) |
+| `desktop.getWindowState()` unchanged diff | 12.9 ms | **5.6 ms** | 148 chars (~37 tokens) | **-56.6% latency**, **94.3% token reduction** |
+| `ScreenCaptureKit` capture (`1440x810` JPEG) | 77.1 ms | **76.9 ms** | 171,824 bytes | Hardware-accelerated window/display capture |
 
 ### Google Chrome 158 (40-Row SaaS Dashboard Fixture)
 
-| Perception / Action Mode | Measured Latency | Payload | Est. Tokens (`chars/4`) | Reduction vs Raw CDP |
+| Perception / Action Mode | v0.3 Baseline | **v0.5 Optimized** | Payload / Est. Tokens | Reduction / Speedup |
 |---|---:|---:|---:|---|
-| Raw CDP `Accessibility.getFullAXTree` JSON | 6.7 ms | 238,139 chars | ~59,535 tokens | Baseline (raw JSON) |
-| Pruned Compact AX (`tab.ax.snapshot`) | **7.5 ms** | 22,557 chars | ~5,640 tokens | **-90.5%** |
-| **Incremental AX Diff (after click mutation)** | **10.0 ms** | **468 chars** | **~117 tokens** | **-99.8%** (-97.9% vs compact) |
-| Readable Markdown (`tab.content()`) | **1.6 ms** | 971 chars | ~243 tokens | Best for article/docs reading |
-| Viewport JPEG Screenshot | 51.7 ms | 106,197 bytes | Visual on demand | Optional `w1..wN` SoM overlay |
-| **Batched 5-step REPL turn** (`fill` + `click` + `waitFor` + `snapshot` + `network`) | **142.6 ms** | 1 MCP call | — | Eliminates 4 extra LLM round-trips |
+| Raw CDP `Accessibility.getFullAXTree` JSON | 6.7 ms | 7.1 ms | 238,139 chars (~59,535 tokens) | Baseline (raw JSON) |
+| Pruned Compact AX (`tab.ax.snapshot`) | 7.5 ms | 8.2 ms | 22,557 chars (~5,640 tokens) | **-90.5% tokens** |
+| **Incremental AX Diff (after click mutation)** | 10.0 ms | **7.6 ms** | **468 chars (~117 tokens)** | **-99.8% tokens** (-97.9% vs compact) |
+| Readable Markdown (`tab.content()`) | 1.6 ms | **1.5 ms** | 971 chars (~243 tokens) | Best for article/docs reading |
+| Viewport JPEG Screenshot | 51.7 ms | 53.2 ms | 106,197 bytes | Optional `w1..wN` SoM overlay |
+| **Batched 5-step REPL turn** (`fill` + `click` + `waitFor` + `snapshot` + `network`) | 142.6 ms | **69.0 ms** | 1 MCP call | **2.07x faster (-51.6% latency)** via adaptive settle + `MutationObserver` |
 
 Reproduce anytime on your own machine:
 

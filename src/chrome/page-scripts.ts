@@ -1,0 +1,198 @@
+export const WEB_SOM_INJECT_SCRIPT = `(() => {
+  const existing = document.getElementById("__agy_som_overlay__");
+  if (existing) existing.remove();
+
+  const overlay = document.createElement("div");
+  overlay.id = "__agy_som_overlay__";
+  overlay.setAttribute("data-agy-som-overlay", "true");
+  Object.assign(overlay.style, {
+    position: "fixed",
+    inset: "0",
+    pointerEvents: "none",
+    zIndex: "2147483647",
+    margin: "0",
+    padding: "0",
+  });
+
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const selectors = 'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], [role="link"], [role="textbox"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"]';
+  const candidates = Array.from(document.querySelectorAll(selectors));
+  const annotations = [];
+  let idx = 0;
+
+  for (const el of candidates) {
+    if (idx >= 80) break;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6) continue;
+    if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) continue;
+
+    idx += 1;
+    const ref = "w" + idx;
+
+    const box = document.createElement("div");
+    Object.assign(box.style, {
+      position: "fixed",
+      left: Math.max(0, r.left) + "px",
+      top: Math.max(0, r.top) + "px",
+      width: Math.min(vw - Math.max(0, r.left), r.width) + "px",
+      height: Math.min(vh - Math.max(0, r.top), r.height) + "px",
+      border: "1.5px solid #ea580c",
+      boxSizing: "border-box",
+      pointerEvents: "none",
+    });
+
+    const badge = document.createElement("span");
+    badge.textContent = ref;
+    Object.assign(badge.style, {
+      position: "absolute",
+      left: "0",
+      top: "-14px",
+      background: "#ea580c",
+      color: "#ffffff",
+      fontFamily: "ui-monospace, Menlo, monospace",
+      fontSize: "10px",
+      fontWeight: "700",
+      lineHeight: "12px",
+      padding: "1px 4px",
+      borderRadius: "3px",
+      whiteSpace: "nowrap",
+    });
+    if (r.top < 16) badge.style.top = "0px";
+
+    box.appendChild(badge);
+    overlay.appendChild(box);
+
+    annotations.push({
+      ref,
+      role: el.getAttribute("role") || el.tagName.toLowerCase(),
+      text: (el.getAttribute("aria-label") || el.innerText || el.value || el.getAttribute("placeholder") || "").replace(/\\s+/g, " ").trim().slice(0, 80),
+      rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+    });
+  }
+
+  (document.documentElement || document.body).appendChild(overlay);
+  return annotations;
+})()`;
+
+export const WEB_SOM_CLEANUP_SCRIPT = `(() => {
+  const existing = document.getElementById("__agy_som_overlay__");
+  if (existing) existing.remove();
+  return true;
+})()`;
+
+export const READABLE_CONTENT_SCRIPT = `((maxChars) => {
+  const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+  const root = document.querySelector("main, article, [role='main']") || document.body;
+  const lines = ["# " + norm(document.title || "Untitled"), "URL: " + location.href, ""];
+  const seen = new Set();
+
+  if (root) {
+    const els = root.querySelectorAll("h1, h2, h3, h4, p, li, blockquote, pre, td, th, a[href]");
+    for (const el of els) {
+      if (el.closest("nav, footer, script, style, noscript")) continue;
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      const tag = el.tagName.toLowerCase();
+      if (tag === "a" && el.closest("p, li, h1, h2, h3, h4")) continue;
+      const txt = norm(el.innerText || el.textContent || "");
+      if (!txt || seen.has(txt)) continue;
+      seen.add(txt);
+
+      if (tag === "h1") lines.push("# " + txt);
+      else if (tag === "h2") lines.push("## " + txt);
+      else if (tag === "h3" || tag === "h4") lines.push("### " + txt);
+      else if (tag === "li") lines.push("- " + txt);
+      else if (tag === "a") lines.push("[" + txt + "](" + el.href + ")");
+      else lines.push(txt);
+    }
+  }
+
+  let out = lines.join("\\n");
+  if (out.length > maxChars) {
+    out = out.slice(0, maxChars) + "\\n... [truncated]";
+  }
+  return out;
+})`;
+
+/**
+ * Resolve once one animation frame and `quietMs` without DOM mutations pass,
+ * avoiding fixed 120ms sleeps on already-idle pages.
+ */
+export function buildAdaptiveSettleScript(quietMs = 25, maxWaitMs = 150): string {
+  return `new Promise((resolve) => {
+    const root = document.body || document.documentElement;
+    if (!root) {
+      setTimeout(resolve, ${quietMs});
+      return;
+    }
+    let done = false;
+    let quietTimer = null;
+    let maxTimer = null;
+    let observer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (quietTimer) clearTimeout(quietTimer);
+      if (maxTimer) clearTimeout(maxTimer);
+      if (observer) observer.disconnect();
+      resolve(true);
+    };
+    const bump = () => {
+      if (quietTimer) clearTimeout(quietTimer);
+      quietTimer = setTimeout(finish, ${quietMs});
+    };
+    observer = new MutationObserver(bump);
+    observer.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
+    maxTimer = setTimeout(finish, ${maxWaitMs});
+    requestAnimationFrame(() => bump());
+  })`;
+}
+
+/**
+ * Event-driven in-page wait using MutationObserver for sub-millisecond DOM reaction
+ * rather than 100ms polling round-trips.
+ */
+export function buildWaitForScript(
+  cond: { text?: string; selector?: string; url?: string },
+  chunkMs: number
+): string {
+  return `new Promise((resolve) => {
+    const cond = ${JSON.stringify(cond)};
+    const matches = () => {
+      if (cond.url && !location.href.includes(cond.url)) return false;
+      if (cond.selector && !document.querySelector(cond.selector)) return false;
+      if (cond.text) {
+        const bodyText = (document.body?.innerText || "").replace(/\\s+/g, " ");
+        if (!bodyText.includes(cond.text)) return false;
+      }
+      return true;
+    };
+
+    if (matches()) {
+      resolve(true);
+      return;
+    }
+
+    const root = document.documentElement || document.body;
+    let done = false;
+    let observer = null;
+    let timer = null;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      if (observer) observer.disconnect();
+      if (timer) clearTimeout(timer);
+      resolve(ok);
+    };
+    if (root) {
+      observer = new MutationObserver(() => {
+        if (matches()) finish(true);
+      });
+      observer.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
+    }
+    timer = setTimeout(() => finish(matches()), ${chunkMs});
+  })`;
+}

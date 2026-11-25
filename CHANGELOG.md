@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-11-26
+
+### Changed & Optimized
+- **Modular Layering & Barrel Index (`docs/PROJECT_INDEX.md`)**:
+  - Decomposed 1,071-line `src/chrome/browser-client.ts` into `keys.ts`, `page-scripts.ts`, `tab-session.ts`, and a ~240-line orchestrator.
+  - Split `AXMenuEngine` into `native/macos-bridge/Sources/AgyMacOSBridge/MenuEngine.swift`.
+  - Extracted bounded JPEG retention into `src/core/screenshots.ts` (`0700` dir, `0600` files, automatic pruning past `maxFiles`).
+  - Added layer barrel exports (`src/core/index.ts`, `src/chrome/index.ts`, `src/desktop/index.ts`, `src/mcp/index.ts`).
+- **Dead-Code Cleanup & Strict Compiler Gates**:
+  - Enabled `"noUnusedLocals": true` and `"noUnusedParameters": true` across `tsconfig.json` and `tsconfig.test.json`.
+  - Removed unused `PatternBindings` in `src/core/repl.ts`, dead `lineSet` allocation in `src/core/ax-diff.ts`, and unused `noopSettle` in `src/chrome/browser-client.ts`.
+- **Codex-Aligned Performance Optimizations**:
+  - **macOS Batched AX IPC**: Replaced 12 sequential AX calls per node with single-IPC `AXUIElementCopyMultipleAttributeValues` (cutting initial `axSnapshot` from `22.4 ms` -> **`6.1 ms`**, **3.67x faster**) and parallelized `enrichWindowTitlesViaAX` across apps (`listWindows` median **`0.8 ms`**).
+  - **Adaptive DOM Quiet Settle & Event-Driven `waitFor`**: Replaced fixed 120ms post-action sleeps and 100ms polling with `requestAnimationFrame` + `MutationObserver` quiet settle (with modal-dialog race protection) and `MutationObserver` `waitFor` (cutting 5-step batched Chrome REPL turn from `142.6 ms` -> **`69.0 ms`**, **2.07x faster**).
+  - **REPL AST Transform Cache**: Added 64-entry LRU cache in `transformReplCode`.
+  - **Parallel CDP Domain Enable**: Parallelized the 6 `chrome.debugger.sendCommand` domain enables inside `packages/chrome-extension/background.js`.
+
 ## [0.4.0] - 2026-11-26
 
 ### Added

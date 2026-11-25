@@ -4,46 +4,108 @@ import CoreGraphics
 import Foundation
 
 enum AXHelpers {
-    static func stringAttribute(_ el: AXUIElement, _ attr: String) -> String? {
-        var value: AnyObject?
-        let err = AXUIElementCopyAttributeValue(el, attr as CFString, &value)
-        guard err == .success, let value else { return nil }
-        if let str = value as? String {
+    private static let snapshotAttributes: [String] = [
+        kAXRoleAttribute,
+        kAXSubroleAttribute,
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXValueAttribute,
+        kAXIdentifierAttribute,
+        kAXEnabledAttribute,
+        kAXFocusedAttribute,
+        kAXSelectedAttribute,
+        kAXExpandedAttribute,
+        kAXPositionAttribute,
+        kAXSizeAttribute,
+    ]
+
+    /// Batch-fetch multiple AX attributes in one Mach IPC call to avoid 12x round-trip overhead per node.
+    static func copyMultipleAttributes(_ el: AXUIElement, _ attrs: [String]) -> [String: AnyObject] {
+        var valuesRef: CFArray?
+        let err = AXUIElementCopyMultipleAttributeValues(
+            el,
+            attrs as CFArray,
+            AXCopyMultipleAttributeOptions(rawValue: 0),
+            &valuesRef
+        )
+        guard err == .success, let arr = valuesRef as? [AnyObject] else {
+            return [:]
+        }
+
+        var result: [String: AnyObject] = [:]
+        let count = min(attrs.count, arr.count)
+        for i in 0..<count {
+            let raw = arr[i]
+            if raw is NSNull { continue }
+            if CFGetTypeID(raw) == AXValueGetTypeID() {
+                let axVal = raw as! AXValue
+                if AXValueGetType(axVal) == .axError { continue }
+            }
+            result[attrs[i]] = raw
+        }
+        return result
+    }
+
+    static func stringFrom(_ raw: AnyObject?) -> String? {
+        guard let raw else { return nil }
+        if let str = raw as? String {
             return str.isEmpty ? nil : str
         }
-        if let attrStr = value as? NSAttributedString {
+        if let attrStr = raw as? NSAttributedString {
             let str = attrStr.string
             return str.isEmpty ? nil : str
         }
-        if let num = value as? NSNumber {
+        if let num = raw as? NSNumber {
             return num.stringValue
         }
         return nil
     }
 
+    static func boolFrom(_ raw: AnyObject?) -> Bool? {
+        guard let num = raw as? NSNumber else { return nil }
+        return num.boolValue
+    }
+
+    static func pointFrom(_ raw: AnyObject?) -> CGPoint? {
+        guard let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        let axVal = raw as! AXValue
+        var pt = CGPoint.zero
+        return AXValueGetValue(axVal, .cgPoint, &pt) ? pt : nil
+    }
+
+    static func sizeFrom(_ raw: AnyObject?) -> CGSize? {
+        guard let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        let axVal = raw as! AXValue
+        var sz = CGSize.zero
+        return AXValueGetValue(axVal, .cgSize, &sz) ? sz : nil
+    }
+
+    static func stringAttribute(_ el: AXUIElement, _ attr: String) -> String? {
+        var value: AnyObject?
+        let err = AXUIElementCopyAttributeValue(el, attr as CFString, &value)
+        guard err == .success else { return nil }
+        return stringFrom(value)
+    }
+
     static func boolAttribute(_ el: AXUIElement, _ attr: String) -> Bool? {
         var value: AnyObject?
         let err = AXUIElementCopyAttributeValue(el, attr as CFString, &value)
-        guard err == .success, let num = value as? NSNumber else { return nil }
-        return num.boolValue
+        guard err == .success else { return nil }
+        return boolFrom(value)
     }
 
     static func pointAttribute(_ el: AXUIElement, _ attr: String) -> CGPoint? {
         var value: AnyObject?
         let err = AXUIElementCopyAttributeValue(el, attr as CFString, &value)
-        guard err == .success, let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
-        let axVal = value as! AXValue
-        var pt = CGPoint.zero
-        return AXValueGetValue(axVal, .cgPoint, &pt) ? pt : nil
+        guard err == .success else { return nil }
+        return pointFrom(value)
     }
 
     static func sizeAttribute(_ el: AXUIElement, _ attr: String) -> CGSize? {
         var value: AnyObject?
         let err = AXUIElementCopyAttributeValue(el, attr as CFString, &value)
-        guard err == .success, let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
-        let axVal = value as! AXValue
-        var sz = CGSize.zero
-        return AXValueGetValue(axVal, .cgSize, &sz) ? sz : nil
+        guard err == .success else { return nil }
+        return sizeFrom(value)
     }
 
     static func actionNames(_ el: AXUIElement) -> [String] {
@@ -65,6 +127,10 @@ enum AXHelpers {
             return arr
         }
         return []
+    }
+
+    static func snapshotNodeAttrs(_ el: AXUIElement) -> [String: AnyObject] {
+        copyMultipleAttributes(el, snapshotAttributes)
     }
 }
 
@@ -110,24 +176,25 @@ final class AXSnapshotStore {
             let nativeId = "n\(counter)"
             elementsMap[nativeId] = el
 
-            let role = AXHelpers.stringAttribute(el, kAXRoleAttribute) ?? "AXUnknown"
-            let subrole = AXHelpers.stringAttribute(el, kAXSubroleAttribute)
-            let title = AXHelpers.stringAttribute(el, kAXTitleAttribute)
-            let desc = AXHelpers.stringAttribute(el, kAXDescriptionAttribute)
-            var rawVal = AXHelpers.stringAttribute(el, kAXValueAttribute)
+            let attrs = AXHelpers.snapshotNodeAttrs(el)
+            let role = AXHelpers.stringFrom(attrs[kAXRoleAttribute]) ?? "AXUnknown"
+            let subrole = AXHelpers.stringFrom(attrs[kAXSubroleAttribute])
+            let title = AXHelpers.stringFrom(attrs[kAXTitleAttribute])
+            let desc = AXHelpers.stringFrom(attrs[kAXDescriptionAttribute])
+            var rawVal = AXHelpers.stringFrom(attrs[kAXValueAttribute])
             if let v = rawVal, v.count > 240 {
                 rawVal = String(v.prefix(240)) + "..."
             }
-            let identifier = AXHelpers.stringAttribute(el, kAXIdentifierAttribute)
-            let enabled = AXHelpers.boolAttribute(el, kAXEnabledAttribute)
-            let focused = AXHelpers.boolAttribute(el, kAXFocusedAttribute)
-            let selected = AXHelpers.boolAttribute(el, kAXSelectedAttribute)
-            let expanded = AXHelpers.boolAttribute(el, kAXExpandedAttribute)
+            let identifier = AXHelpers.stringFrom(attrs[kAXIdentifierAttribute])
+            let enabled = AXHelpers.boolFrom(attrs[kAXEnabledAttribute])
+            let focused = AXHelpers.boolFrom(attrs[kAXFocusedAttribute])
+            let selected = AXHelpers.boolFrom(attrs[kAXSelectedAttribute])
+            let expanded = AXHelpers.boolFrom(attrs[kAXExpandedAttribute])
             let actions = AXHelpers.actionNames(el)
 
             var relBounds: RectInfo?
-            if let pos = AXHelpers.pointAttribute(el, kAXPositionAttribute),
-               let sz = AXHelpers.sizeAttribute(el, kAXSizeAttribute),
+            if let pos = AXHelpers.pointFrom(attrs[kAXPositionAttribute]),
+               let sz = AXHelpers.sizeFrom(attrs[kAXSizeAttribute]),
                sz.width > 0, sz.height > 0 {
                 let rect = RectInfo(
                     x: (Double(pos.x) - win.bounds.x).rounded(),
@@ -282,150 +349,5 @@ final class AXSnapshotStore {
         if err != .success, let rect = frame {
             try InputEngine.click(windowId: windowId, x: rect.x + rect.width / 2.0, y: rect.y + rect.height / 2.0)
         }
-    }
-}
-
-struct MenuNode: Codable {
-    let title: String
-    let path: [String]
-    let enabled: Bool
-    let shortcut: String?
-    let children: [MenuNode]
-}
-
-enum AXMenuEngine {
-    private static func resolveTargetApp(windowId: Int?, pid: Int?) throws -> (pid_t, String) {
-        try Permissions.requireAccessibility()
-        if let pid {
-            let app = NSRunningApplication(processIdentifier: pid_t(pid))
-            return (pid_t(pid), app?.localizedName ?? "pid:\(pid)")
-        }
-        if let windowId {
-            let win = try WindowManager.getWindow(windowId: windowId)
-            return (pid_t(win.ownerPid), win.ownerName)
-        }
-        if let front = NSWorkspace.shared.frontmostApplication {
-            return (front.processIdentifier, front.localizedName ?? front.bundleIdentifier ?? "Frontmost")
-        }
-        throw BridgeError(code: "NO_TARGET_APP", message: "No target window, pid, or frontmost application found.")
-    }
-
-    private static func menuBarElement(pid: pid_t) throws -> AXUIElement {
-        let appEl = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(appEl, 0.15)
-        var barRef: AnyObject?
-        let err = AXUIElementCopyAttributeValue(appEl, kAXMenuBarAttribute as CFString, &barRef)
-        guard err == .success, let barRef else {
-            throw BridgeError(code: "MENU_BAR_UNAVAILABLE", message: "Menu bar unavailable for pid \(pid) (AXError=\(err.rawValue)).")
-        }
-        let barEl = barRef as! AXUIElement
-        AXUIElementSetMessagingTimeout(barEl, 0.15)
-        return barEl
-    }
-
-    private static func menuChildren(_ el: AXUIElement) -> [AXUIElement] {
-        AXUIElementSetMessagingTimeout(el, 0.15)
-        var out: [AXUIElement] = []
-        for child in AXHelpers.children(el) {
-            AXUIElementSetMessagingTimeout(child, 0.15)
-            let role = AXHelpers.stringAttribute(child, kAXRoleAttribute) ?? ""
-            if role == (kAXMenuRole as String) {
-                for sub in AXHelpers.children(child) {
-                    AXUIElementSetMessagingTimeout(sub, 0.15)
-                    out.append(sub)
-                }
-            } else {
-                out.append(child)
-            }
-        }
-        return out
-    }
-
-    private static func readShortcut(_ el: AXUIElement) -> String? {
-        guard let cmdChar = AXHelpers.stringAttribute(el, "AXMenuItemCmdChar"), !cmdChar.isEmpty else {
-            return nil
-        }
-        return "⌘\(cmdChar)"
-    }
-
-    static func listMenus(windowId: Int?, pid: Int?, maxDepth: Int = 3) throws -> [String: Any] {
-        let (targetPid, appName) = try resolveTargetApp(windowId: windowId, pid: pid)
-        let bar = try menuBarElement(pid: targetPid)
-
-        func walk(_ el: AXUIElement, prefix: [String], depth: Int) -> [MenuNode] {
-            if depth > maxDepth { return [] }
-            var nodes: [MenuNode] = []
-            for item in menuChildren(el) {
-                let title = (AXHelpers.stringAttribute(item, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if title.isEmpty { continue }
-                if depth == 0 && title == "Apple" { continue }
-                let enabled = AXHelpers.boolAttribute(item, kAXEnabledAttribute) ?? true
-                let path = prefix + [title]
-                let children = depth < maxDepth ? walk(item, prefix: path, depth: depth + 1) : []
-                nodes.append(MenuNode(title: title, path: path, enabled: enabled, shortcut: readShortcut(item), children: children))
-            }
-            return nodes
-        }
-
-        let menus = walk(bar, prefix: [], depth: 0)
-        return [
-            "pid": Int(targetPid),
-            "appName": appName,
-            "menus": menus
-        ]
-    }
-
-    static func clickMenu(windowId: Int?, pid: Int?, path: [String]) throws -> [String: Any] {
-        guard !path.isEmpty else {
-            throw BridgeError(code: "INVALID_PARAMS", message: "Menu path cannot be empty.")
-        }
-        if path.first?.caseInsensitiveCompare("Apple") == .orderedSame {
-            throw BridgeError(code: "BLOCKED_MENU", message: "Clicking items inside the system Apple menu is blocked for safety.")
-        }
-
-        let (targetPid, appName) = try resolveTargetApp(windowId: windowId, pid: pid)
-        let bar = try menuBarElement(pid: targetPid)
-
-        var currentContainer: AXUIElement = bar
-        var matchedElement: AXUIElement?
-        var resolvedPath: [String] = []
-
-        for segment in path {
-            let items = menuChildren(currentContainer)
-            let exact = items.first {
-                (AXHelpers.stringAttribute($0, kAXTitleAttribute) ?? "").caseInsensitiveCompare(segment) == .orderedSame
-            }
-            let partial = exact ?? items.first {
-                (AXHelpers.stringAttribute($0, kAXTitleAttribute) ?? "").localizedCaseInsensitiveContains(segment)
-            }
-            guard let found = partial else {
-                let available = items.compactMap { AXHelpers.stringAttribute($0, kAXTitleAttribute) }.filter { !$0.isEmpty }.prefix(15)
-                throw BridgeError(
-                    code: "MENU_ITEM_NOT_FOUND",
-                    message: "Menu item '\(segment)' not found under '\(resolvedPath.joined(separator: " > "))'. Available: \(available.joined(separator: ", "))"
-                )
-            }
-            let actualTitle = AXHelpers.stringAttribute(found, kAXTitleAttribute) ?? segment
-            resolvedPath.append(actualTitle)
-            matchedElement = found
-            currentContainer = found
-        }
-
-        guard let target = matchedElement else {
-            throw BridgeError(code: "MENU_ITEM_NOT_FOUND", message: "Target menu item not found.")
-        }
-        if AXHelpers.boolAttribute(target, kAXEnabledAttribute) == false {
-            throw BridgeError(code: "MENU_ITEM_DISABLED", message: "Menu item '\(resolvedPath.joined(separator: " > "))' is disabled.")
-        }
-        let err = AXUIElementPerformAction(target, kAXPressAction as CFString)
-        if err != .success {
-            throw BridgeError(code: "MENU_CLICK_FAILED", message: "AXPress on menu item failed (AXError=\(err.rawValue)).")
-        }
-        return [
-            "ok": true,
-            "pid": Int(targetPid),
-            "appName": appName,
-            "clickedPath": resolvedPath
-        ]
     }
 }

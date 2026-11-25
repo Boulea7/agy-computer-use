@@ -4,7 +4,7 @@
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-14.0%2B%20(arm64)-000000.svg)](native/macos-bridge/Package.swift)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138.svg)](native/macos-bridge/Package.swift)
 [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](package.json)
-[![Tests: 19 passed](https://img.shields.io/badge/tests-19%20passed-brightgreen.svg)](tests/)
+[![Tests: 20 passed](https://img.shields.io/badge/tests-20%20passed-brightgreen.svg)](tests/)
 [![CI](https://github.com/Boulea7/agy-computer-use/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 
 语言：[`English`](docs/README_EN.md) · [`繁體中文`](docs/README_ZH-TW.md) · [`日本語`](docs/README_JA.md)
@@ -27,16 +27,16 @@
 
 > 实测环境：macOS 27.0.1 (`arm64`) · Node.js `v26.13.1` · Google Chrome 158（40 行交互式 SaaS 仪表盘夹具）
 
-| 指标 | 实测耗时 | 输出体积 / 估算 Token | 相比原始方案收益 |
-|---|---:|---:|---|
-| macOS `desktop.listWindows()` (5 次中位数) | **1.1 ms** | — | 热常驻守护进程，无冷启动开销 |
-| macOS `desktop.getWindowState()` 初次 / 无变化 Diff | **22.4 ms / 12.9 ms** | 2,103 / **131 chars** | 增量上下文缩减 **93.8%** |
-| macOS `ScreenCaptureKit` 截图 (`1440x810` JPEG) | **77.1 ms** | 74.4 KB | 仅需像素验证时按需触发 |
-| Chrome 158 原始 CDP AX JSON | 6.7 ms | 238,139 chars (~59.5k tokens) | 未裁剪原始树极易打爆上下文 |
-| Chrome 158 裁剪紧凑 AX (`tab.ax.snapshot`) | **7.5 ms** | 22,557 chars (~5.6k tokens) | 缩减 **90.5%** |
-| Chrome 158 点击变更后 **增量 AX Diff** | **10.0 ms** | **468 chars (~117 tokens)** | 相比原始 CDP 缩减 **99.8%**（稳定 `eN` 引用不漂移） |
-| Chrome 158 `tab.content()` 正文 Markdown | **1.6 ms** | 971 chars (~243 tokens) | 阅读/检索场景最优文本压缩 |
-| **5 步批量 `cua_exec` REPL 单轮执行** | **142.6 ms** | 1 次 MCP 调用 | `fill + click + waitFor + snapshot + network` 一次跑完 |
+| 指标 | v0.3 基线 | **v0.5 优化后** | 输出体积 / 估算 Token | 收益对比 |
+|---|---:|---:|---:|---|
+| macOS `desktop.listWindows()` (中位数) | 1.1 ms | **0.8 ms** | — | 并发 AX 标题回填 + 热常驻守护进程 |
+| macOS `desktop.getWindowState()` 首次 / 无变化 Diff | 22.4 / 12.9 ms | **6.1 / 5.6 ms** | 2,606 / **148 chars** | **耗时降 72.8%**（批量 AX IPC）；Diff 减 **94.3%** |
+| macOS `ScreenCaptureKit` 截图 (`1440x810` JPEG) | 77.1 ms | **76.9 ms** | 171.8 KB | 仅需像素验证时按需触发 |
+| Chrome 158 原始 CDP AX JSON | 6.7 ms | 7.1 ms | 238,139 chars (~59.5k tokens) | 未裁剪原始树基线 |
+| Chrome 158 裁剪紧凑 AX (`tab.ax.snapshot`) | 7.5 ms | 8.2 ms | 22,557 chars (~5.6k tokens) | 缩减 **90.5%** |
+| Chrome 158 点击变更后 **增量 AX Diff** | 10.0 ms | **7.6 ms** | **468 chars (~117 tokens)** | 相比原始 CDP 缩减 **99.8%**（稳定 `eN` 引用不漂移） |
+| Chrome 158 `tab.content()` 正文 Markdown | 1.6 ms | **1.5 ms** | 971 chars (~243 tokens) | 阅读/检索场景最优文本压缩 |
+| **5 步批量 `cua_exec` REPL 单轮执行** | 142.6 ms | **69.0 ms** | 1 次 MCP 调用 | **提速 2.07x (-51.6%)**（自适应静默 + `MutationObserver`） |
 
 ---
 
@@ -131,6 +131,7 @@ npm run doctor
 |---|---|
 | [docs/RESEARCH_REPORT.md](docs/RESEARCH_REPORT.md) | 2026 Computer Use 生态调研、Codex 底层拆解、11 系统对比与实测分析（中文） |
 | [docs/COMPARISON.md](docs/COMPARISON.md) | 11-System Comparative Matrix & Reproducible Benchmarks (English) |
+| [docs/PROJECT_INDEX.md](docs/PROJECT_INDEX.md) | 项目模块化分层索引、依赖 DAG 与代码清单 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System Architecture, Protocols & Security Boundaries (English) |
 | [docs/INSTALLATION.md](docs/INSTALLATION.md) | Multi-Client Installation, TCC Permissions & Chrome Pairing Guide |
 | [docs/ANTIGRAVITY_SURFACES.md](docs/ANTIGRAVITY_SURFACES.md) | AntiGravity App 2.0 / CLI (`agy`) / IDE / Python SDK 兼容与多端共存指南 |

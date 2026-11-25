@@ -4,7 +4,7 @@
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-14.0%2B%20(arm64)-000000.svg)](../native/macos-bridge/Package.swift)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138.svg)](../native/macos-bridge/Package.swift)
 [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](../package.json)
-[![Tests: 19 passed](https://img.shields.io/badge/tests-19%20passed-brightgreen.svg)](../tests/)
+[![Tests: 20 passed](https://img.shields.io/badge/tests-20%20passed-brightgreen.svg)](../tests/)
 
 語言：[`简体中文`](../README.md) · [`English`](README_EN.md) · [`日本語`](README_JA.md)
 
@@ -20,14 +20,14 @@
 
 | 指標 | 實測耗時 | 負載大小 / 估算 Token | 效益 |
 |---|---:|---:|---|
-| macOS `desktop.listWindows()` (中位數) | **1.1 ms** | — | 常駐 Swift `serve` 守護程序 |
-| macOS `desktop.getWindowState()` 初次 / 無變化 Diff | **22.4 ms / 12.9 ms** | 2,103 / **131 chars** | 增量更新節省 **93.8%** 上下文 |
-| macOS `ScreenCaptureKit` 截圖 (`1440x810`) | **77.1 ms** | 74.4 KB | 按需觸發硬體截圖 |
-| Chrome 158 原始 CDP AX JSON | 6.7 ms | 238,139 chars (~59.5k tokens) | 未裁剪基線 |
-| Chrome 158 精簡 AX (`tab.ax.snapshot`) | **7.5 ms** | 22,557 chars (~5.6k tokens) | 縮減 **90.5%** |
-| Chrome 158 點擊變更後 **增量 AX Diff** | **10.0 ms** | **468 chars (~117 tokens)** | 相比原始 CDP 縮減 **99.8%**（穩定 `eN` 引用回收） |
-| Chrome 158 `tab.content()` Markdown 正文 | **1.6 ms** | 971 chars (~243 tokens) | 適合閱讀與檢索任務 |
-| **5 步批次 `cua_exec` REPL 單輪執行** | **142.6 ms** | 1 次 MCP 往返 | `fill + click + waitFor + snapshot + network` |
+| macOS `desktop.listWindows()` (中位數) | **0.8 ms** | — | 平行 AX 標題回填 + 常駐守護程序 |
+| macOS `desktop.getWindowState()` 初次 / 無變化 Diff | **6.1 ms / 5.6 ms** | 2,606 / **148 chars** | 單次批量 AX IPC（較 v0.3 提速 **3.67x**） |
+| macOS `ScreenCaptureKit` 截圖 (`1440x810`) | **76.9 ms** | 171.8 KB | 按需觸發硬體截圖 |
+| Chrome 158 原始 CDP AX JSON | 7.1 ms | 238,139 chars (~59.5k tokens) | 未裁剪基線 |
+| Chrome 158 精簡 AX (`tab.ax.snapshot`) | **8.2 ms** | 22,557 chars (~5.6k tokens) | 縮減 **90.5%** |
+| Chrome 158 點擊變更後 **增量 AX Diff** | **7.6 ms** | **468 chars (~117 tokens)** | 相比原始 CDP 縮減 **99.8%**（穩定 `eN` 引用回收） |
+| Chrome 158 `tab.content()` Markdown 正文 | **1.5 ms** | 971 chars (~243 tokens) | 適合閱讀與檢索任務 |
+| **5 步批次 `cua_exec` REPL 單輪執行** | **69.0 ms** | 1 次 MCP 往返 | 自適應 DOM 靜默 + `MutationObserver`（提速 **2.07x**） |
 
 ---
 

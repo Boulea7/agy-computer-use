@@ -188,7 +188,7 @@ export class TabLocator {
   constructor(
     private readonly sendCdp: CdpSendFn,
     private readonly query: LocatorQuery,
-    private readonly afterActionSettle: () => Promise<void>,
+    private readonly afterActionSettle: (explicitMs?: number) => Promise<void>,
     private readonly captureClip?: CaptureClipFn
   ) {}
 
@@ -429,10 +429,7 @@ export class TabLocator {
         clickCount: i,
       });
     }
-    if ((opts.settleMs ?? 120) > 0) {
-      await new Promise((r) => setTimeout(r, opts.settleMs ?? 120));
-    }
-    await this.afterActionSettle();
+    await this.afterActionSettle(opts.settleMs);
     return { clicked: this.describe(), x: Math.round(cx), y: Math.round(cy) };
   }
 

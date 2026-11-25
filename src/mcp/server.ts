@@ -9,7 +9,7 @@ import { ChromeBrowserClient } from "../chrome/browser-client.js";
 import { MacOSBridgeClient } from "../desktop/macos-client.js";
 import type { ImageOutput } from "../types.js";
 
-const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.3):
+const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.5):
 
 1. macOS Native Apps (desktop.*):
    - await desktop.status()
@@ -122,7 +122,7 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
   const server = new McpServer(
     {
       name: "agy-computer-use",
-      version: "0.4.0",
+      version: "0.5.0",
     },
     {
       instructions: MCP_INSTRUCTIONS,

@@ -4,7 +4,7 @@
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-14.0%2B%20(arm64)-000000.svg)](../native/macos-bridge/Package.swift)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138.svg)](../native/macos-bridge/Package.swift)
 [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](../package.json)
-[![Tests: 19 passed](https://img.shields.io/badge/tests-19%20passed-brightgreen.svg)](../tests/)
+[![Tests: 20 passed](https://img.shields.io/badge/tests-20%20passed-brightgreen.svg)](../tests/)
 
 Languages: [`简体中文`](../README.md) · [`繁體中文`](README_ZH-TW.md) · [`日本語`](README_JA.md)
 
@@ -24,16 +24,16 @@ Languages: [`简体中文`](../README.md) · [`繁體中文`](README_ZH-TW.md) �
 
 > Tested on macOS 27.0.1 (`arm64`), Node.js `v26.13.1`, and headless Google Chrome 158 (40-row SaaS dashboard fixture):
 
-| Benchmark | Latency | Payload / Est. Tokens | Notes |
-|---|---:|---:|---|
-| macOS `desktop.listWindows()` (median) | **1.1 ms** | — | Warm persistent Swift `serve` daemon |
-| macOS `desktop.getWindowState()` initial / unchanged | **22.4 ms / 12.9 ms** | 2,103 / **131 chars** | **93.8% reduction** on unchanged diffs |
-| macOS `ScreenCaptureKit` capture (`1440x810` JPEG) | **77.1 ms** | 74.4 KB | Hardware-accelerated, on-demand |
-| Chrome 158 Raw CDP `getFullAXTree` JSON | 6.7 ms | 238,139 chars (~59.5k tokens) | Unpruned baseline |
-| Chrome 158 Compact AX (`tab.ax.snapshot`) | **7.5 ms** | 22,557 chars (~5.6k tokens) | **-90.5%** vs raw CDP |
-| Chrome 158 **Incremental AX Diff** (after click) | **10.0 ms** | **468 chars (~117 tokens)** | **-99.8%** vs raw CDP (stable `eN` refs) |
-| Chrome 158 Readable Markdown (`tab.content()`) | **1.6 ms** | 971 chars (~243 tokens) | Ideal for reading & research |
-| **Batched 5-step `cua_exec` REPL turn** | **142.6 ms** | 1 MCP call | `fill + click + waitFor + snapshot + network` |
+| Benchmark | v0.3 | **v0.5** | Payload / Est. Tokens | Notes |
+|---|---:|---:|---:|---|
+| macOS `desktop.listWindows()` (median) | 1.1 ms | **0.8 ms** | — | Parallel AX title enrichment + warm `serve` |
+| macOS `desktop.getWindowState()` initial / unchanged | 22.4 / 12.9 ms | **6.1 / 5.6 ms** | 2,606 / **148 chars** | **-72.8% latency** (batched AX IPC); **-94.3%** diff tokens |
+| macOS `ScreenCaptureKit` capture (`1440x810` JPEG) | 77.1 ms | **76.9 ms** | 171.8 KB | Hardware-accelerated, on-demand |
+| Chrome 158 Raw CDP `getFullAXTree` JSON | 6.7 ms | 7.1 ms | 238,139 chars (~59.5k tokens) | Unpruned baseline |
+| Chrome 158 Compact AX (`tab.ax.snapshot`) | 7.5 ms | 8.2 ms | 22,557 chars (~5.6k tokens) | **-90.5%** vs raw CDP |
+| Chrome 158 **Incremental AX Diff** (after click) | 10.0 ms | **7.6 ms** | **468 chars (~117 tokens)** | **-99.8%** vs raw CDP (stable `eN` refs) |
+| Chrome 158 Readable Markdown (`tab.content()`) | 1.6 ms | **1.5 ms** | 971 chars (~243 tokens) | Ideal for reading & research |
+| **Batched 5-step `cua_exec` REPL turn** | 142.6 ms | **69.0 ms** | 1 MCP call | **2.07x faster** via adaptive settle + `MutationObserver` |
 
 ---
 
@@ -74,6 +74,7 @@ See [INSTALLATION.md](INSTALLATION.md) for Chrome Native Messaging pairing, macO
 
 ## Documentation
 
+- [Project Index & Module Map](PROJECT_INDEX.md)
 - [Comparative Matrix & Benchmarks](COMPARISON.md)
 - [Architecture & Protocols](ARCHITECTURE.md)
 - [Installation Guide](INSTALLATION.md)

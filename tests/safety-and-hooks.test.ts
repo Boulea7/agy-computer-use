@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { IpcControlServer } from "../src/core/ipc-control.js";
+import { persistScreenshot } from "../src/core/screenshots.js";
 import {
   redactSensitiveText,
   redactUrlSecrets,
@@ -79,6 +80,29 @@ test("validateUploadFilePaths permits regular workspace files and blocks credent
     assert.equal(validateUploadFilePaths([fakeKey]).ok, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("persistScreenshot writes 0600 JPEG files and prunes older screenshots beyond maxFiles", async () => {
+  const tmpCache = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cua-shots-"));
+  const prevCache = process.env.AGY_CUA_CACHE_DIR;
+  process.env.AGY_CUA_CACHE_DIR = tmpCache;
+
+  try {
+    const b64 = Buffer.from("fake-jpeg-data").toString("base64");
+    const paths: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      paths.push(persistScreenshot("test", b64, 3));
+      await new Promise((r) => setTimeout(r, 8));
+    }
+    const dir = path.join(tmpCache, "screenshots");
+    const remaining = fs.readdirSync(dir).filter((f) => f.endsWith(".jpg"));
+    assert.equal(remaining.length, 3);
+    assert.equal(fs.statSync(paths[4]).mode & 0o777, 0o600);
+  } finally {
+    if (prevCache === undefined) delete process.env.AGY_CUA_CACHE_DIR;
+    else process.env.AGY_CUA_CACHE_DIR = prevCache;
+    fs.rmSync(tmpCache, { recursive: true, force: true });
   }
 });
 

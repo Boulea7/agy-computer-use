@@ -4,10 +4,8 @@ import type { ImageOutput, ReplExecutionResult } from "../types.js";
 import { redactSensitiveText } from "./safety.js";
 
 const MAX_OUTPUT_CHARS = 60_000;
-
-interface PatternBindings {
-  names: string[];
-}
+const TRANSFORM_CACHE_LIMIT = 64;
+const transformCache = new Map<string, string>();
 
 function collectPatternNames(pattern: acorn.Pattern | acorn.AssignmentPattern | acorn.RestElement, out: string[]): void {
   switch (pattern.type) {
@@ -38,6 +36,14 @@ function collectPatternNames(pattern: acorn.Pattern | acorn.AssignmentPattern | 
 }
 
 export function transformReplCode(code: string): string {
+  const cached = transformCache.get(code);
+  if (cached !== undefined) {
+    // Refresh insertion order for LRU eviction.
+    transformCache.delete(code);
+    transformCache.set(code, cached);
+    return cached;
+  }
+
   const ast = acorn.parse(code, {
     ecmaVersion: "latest",
     sourceType: "script",
@@ -85,7 +91,13 @@ export function transformReplCode(code: string): string {
   }
 
   chunks.push(code.slice(cursor));
-  return `(async () => {\n${chunks.join("")}\n})()`;
+  const wrapped = `(async () => {\n${chunks.join("")}\n})()`;
+  if (transformCache.size >= TRANSFORM_CACHE_LIMIT) {
+    const oldest = transformCache.keys().next().value;
+    if (oldest !== undefined) transformCache.delete(oldest);
+  }
+  transformCache.set(code, wrapped);
+  return wrapped;
 }
 
 function formatReplValue(val: unknown): string {

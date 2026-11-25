@@ -274,7 +274,6 @@ function formatNodeLine(ref: string, node: NormalizedAXNode, depth: number): str
 interface PreviousSnapshot {
   snapshotId: string;
   lines: string[];
-  lineSet: Set<string>;
   keyToRef: Map<string, string>;
   nextRefNum: number;
 }
@@ -366,7 +365,6 @@ export class AXDiffStore {
       this.history.set(options.targetKey, {
         snapshotId: options.snapshotId,
         lines,
-        lineSet: new Set(lines),
         keyToRef: nextKeyToRef,
         nextRefNum,
       });

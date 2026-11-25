@@ -1,6 +1,6 @@
 # Architecture & Protocols
 
-`agy-computer-use` is designed around a **4-tool persistent JavaScript REPL** backed by two decoupled execution planes (`desktop.*` for native macOS apps and `chrome.*` for real Chrome browsers) unified under one **AX Diff & Ref Recycling Engine**.
+`agy-computer-use` is designed around a **4-tool persistent JavaScript REPL** backed by two decoupled execution planes (`desktop.*` for native macOS apps and `chrome.*` for real Chrome browsers) unified under one **AX Diff & Ref Recycling Engine**. See [PROJECT_INDEX.md](PROJECT_INDEX.md) for the complete module map and dependency DAG.
 
 ---
 
@@ -9,7 +9,7 @@
 ```mermaid
 flowchart LR
     Host["MCP Client (AntiGravity / Claude Code / Codex / Cursor)"] -->|"MCP stdio (4 tools)"| Server["agy-cua-mcp (Node.js)"]
-    Hook["AntiGravity Stop Hook (on-stop.sh)"] -->|"Unix IPC control.sock"| Server
+    Hook["AntiGravity Stop Hook (on-stop.sh)"] -->|"Unix IPC sockets/mcp-<pid>.sock"| Server
 
     subgraph Core["Persistent Core Runtime"]
         REPL["Persistent VM REPL (acorn AST)"]

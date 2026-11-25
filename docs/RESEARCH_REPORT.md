@@ -240,3 +240,15 @@ Google AntiGravity (Rules + Skill + Stop Hook + `cua-operator` Subagent)
 
 - **macOS 原生菜单栏与后台按键**：`desktop.listMenus()`、`desktop.clickMenu({ path: [...] })` 穿透 `AXMenu` 容器精确触达菜单项（含 Apple 菜单安全拦截）；`desktop.pressKey({ ..., background: true })` 支持通过 `CGEvent.postToPid` 向非前台窗口发送按键。
 - **Chrome 企业级交互补全**：`tab.setInputFiles()`（强制阻塞 `~/.ssh`、`~/.aws`、`~/.config/agy-computer-use/`、`/etc` 等敏感路径上传）、`tab.network()`（脱敏查询参数密钥，不存 Cookie/Auth Header）、`tab.frames()` / `tab.evalInFrame()`、`tab.drag()` 与 `locator.screenshot()`。
+
+
+---
+
+## 八、v0.5 架构模块化重构与 Codex 对齐级性能优化
+
+在完成全端协同（App / CLI / IDE / SDK）后，v0.5 围绕**单一职责分层、零死代码、低延迟对齐 Codex** 进行了系统重构（完整模块映射见 [PROJECT_INDEX.md](PROJECT_INDEX.md)）：
+
+- **Swift 原生单次批量 Mach IPC**：`AXEngine.swift` 改用 `AXUIElementCopyMultipleAttributeValues` 一次获取节点 12 项属性（替代每节点 12 次串行 IPC）；`WindowManager.swift` 改用 `DispatchQueue.concurrentPerform` 并发补全缺失窗口标题；菜单栏引擎独立拆分至 `MenuEngine.swift`。
+- **Chrome 端事件驱动与自适应静默**：将 1,071 行的 `browser-client.ts` 拆分为 `keys.ts`、`page-scripts.ts`、`tab-session.ts` 与精简编排器；用 `requestAnimationFrame + MutationObserver` 自适应静默等待（含 JS 弹窗防互锁竞态）替代固定 120ms 休眠，用 `MutationObserver` 替代 100ms 轮询 `waitFor`；`background.js` 6 个 CDP Domain 启用改为 `Promise.all` 并行执行。
+- **Core 层精简与编译门禁**：`tsconfig` 开启 `noUnusedLocals` 与 `noUnusedParameters`；`repl.ts` 去除死接口并增加 64 项 AST 重写 LRU 缓存；`ax-diff.ts` 移除冗余 `lineSet` 预分配；新增 `screenshots.ts` 统一限制截图缓存上限。
+- **实测对比提升**：macOS 首次 `getWindowState` 从 **22.4 ms 降至 6.1 ms（提速 3.67x，降 72.8%）**；macOS 无变化 Diff 从 **12.9 ms 降至 5.6 ms**；Chrome 5 步批量 `cua_exec` REPL 单轮耗时从 **142.6 ms 降至 69.0 ms（提速 2.07x，降 51.6%）**。

@@ -65,29 +65,36 @@ enum WindowManager {
         }
         guard !missingByPid.isEmpty else { return windows }
 
-        var updated = windows
-        for (pid, indices) in missingByPid {
+        let entries = Array(missingByPid)
+        var resolvedTitles: [Int: String] = [:]
+        let lock = NSLock()
+
+        // Query each regular app in parallel so one slow AX responder cannot stall listWindows().
+        DispatchQueue.concurrentPerform(iterations: entries.count) { slot in
+            let (pid, indices) = entries[slot]
             let appEl = AXUIElementCreateApplication(pid_t(pid))
             AXUIElementSetMessagingTimeout(appEl, 0.15)
             var value: AnyObject?
             let err = AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &value)
             guard err == .success, let axWindows = value as? [AXUIElement], !axWindows.isEmpty else {
-                continue
+                return
             }
 
+            let titleAttrs = [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute]
             let candidates: [(title: String, pos: CGPoint?, size: CGSize?)] = axWindows.compactMap { el in
                 AXUIElementSetMessagingTimeout(el, 0.15)
-                guard let t = AXHelpers.stringAttribute(el, kAXTitleAttribute), !t.isEmpty else { return nil }
+                let attrs = AXHelpers.copyMultipleAttributes(el, titleAttrs)
+                guard let t = AXHelpers.stringFrom(attrs[kAXTitleAttribute]), !t.isEmpty else { return nil }
                 return (
                     title: t,
-                    pos: AXHelpers.pointAttribute(el, kAXPositionAttribute),
-                    size: AXHelpers.sizeAttribute(el, kAXSizeAttribute)
+                    pos: AXHelpers.pointFrom(attrs[kAXPositionAttribute]),
+                    size: AXHelpers.sizeFrom(attrs[kAXSizeAttribute])
                 )
             }
-            guard !candidates.isEmpty else { continue }
+            guard !candidates.isEmpty else { return }
 
             for idx in indices {
-                let target = updated[idx]
+                let target = windows[idx]
                 var bestTitle: String?
                 var bestScore = Double.greatestFiniteMagnitude
                 for cand in candidates {
@@ -108,17 +115,25 @@ enum WindowManager {
                     }
                 }
                 if let resolvedTitle = bestTitle, bestScore < 40.0 || (candidates.count == 1 && indices.count == 1) {
-                    updated[idx] = WindowInfo(
-                        id: target.id,
-                        title: resolvedTitle,
-                        ownerPid: target.ownerPid,
-                        ownerName: target.ownerName,
-                        bundleId: target.bundleId,
-                        active: target.active,
-                        bounds: target.bounds
-                    )
+                    lock.lock()
+                    resolvedTitles[idx] = resolvedTitle
+                    lock.unlock()
                 }
             }
+        }
+
+        var updated = windows
+        for (idx, resolvedTitle) in resolvedTitles {
+            let target = updated[idx]
+            updated[idx] = WindowInfo(
+                id: target.id,
+                title: resolvedTitle,
+                ownerPid: target.ownerPid,
+                ownerName: target.ownerName,
+                bundleId: target.bundleId,
+                active: target.active,
+                bounds: target.bounds
+            )
         }
         return updated
     }
