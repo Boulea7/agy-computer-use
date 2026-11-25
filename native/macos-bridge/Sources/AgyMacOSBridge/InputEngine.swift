@@ -158,12 +158,18 @@ enum InputEngine {
         }
     }
 
-    static func pressKey(windowId: Int?, chord: String) throws {
+    static func pressKey(windowId: Int?, chord: String, background: Bool = false) throws {
         try Permissions.requireAccessibility()
         try AbortState.shared.check()
+        var targetPid: pid_t?
         if let wid = windowId {
-            _ = try WindowManager.activateWindow(windowId: wid)
-            usleep(60_000)
+            if background {
+                let win = try WindowManager.getWindow(windowId: wid)
+                targetPid = pid_t(win.ownerPid)
+            } else {
+                _ = try WindowManager.activateWindow(windowId: wid)
+                usleep(60_000)
+            }
         }
         let parts = chord
             .split(separator: "+")
@@ -203,9 +209,15 @@ enum InputEngine {
         }
         down.flags = flags
         up.flags = flags
-        down.post(tap: .cghidEventTap)
-        usleep(20_000)
-        up.post(tap: .cghidEventTap)
+        if let pid = targetPid {
+            down.postToPid(pid)
+            usleep(20_000)
+            up.postToPid(pid)
+        } else {
+            down.post(tap: .cghidEventTap)
+            usleep(20_000)
+            up.post(tap: .cghidEventTap)
+        }
     }
 
     static func clipboardRead() -> String {

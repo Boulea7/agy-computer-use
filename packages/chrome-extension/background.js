@@ -2,6 +2,36 @@ const DEFAULT_PORT = 18792;
 const KEEPALIVE_ALARM = "agy-chrome-keepalive";
 const NATIVE_HOST_NAME = "com.boulea7.agy_chrome_bridge";
 const MAX_LOGS_PER_TAB = 100;
+const SENSITIVE_QUERY_KEYS = new Set([
+  "token",
+  "access_token",
+  "refresh_token",
+  "id_token",
+  "auth",
+  "key",
+  "api_key",
+  "apikey",
+  "secret",
+  "password",
+  "passwd",
+  "code",
+  "sig",
+  "signature",
+]);
+
+function redactUrlSecrets(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+        parsed.searchParams.set(key, "[REDACTED]");
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return String(rawUrl || "");
+  }
+}
 
 const BLOCKED_PREFIXES = [
   "chrome://",
@@ -204,7 +234,14 @@ async function handleRelayMessage(socket, raw) {
 
 async function attachAndEnableDebugger(tabId, url, title) {
   await chrome.debugger.attach({ tabId }, "1.3");
-  claimedTabs.set(tabId, { url: url || "", title: title || "", logs: [], dialog: null });
+  claimedTabs.set(tabId, {
+    url: url || "",
+    title: title || "",
+    logs: [],
+    network: [],
+    networkById: new Map(),
+    dialog: null,
+  });
   const domains = ["Accessibility.enable", "DOM.enable", "Page.enable", "Runtime.enable", "Log.enable", "Network.enable"];
   for (const method of domains) {
     await chrome.debugger.sendCommand({ tabId }, method, {});
@@ -338,6 +375,11 @@ async function dispatchRpc(method, params) {
       return state ? [...state.logs] : [];
     }
 
+    case "getNetwork": {
+      const state = claimedTabs.get(params.tabId);
+      return state ? [...state.network] : [];
+    }
+
     case "releaseTab": {
       await releaseTabInternal(params.tabId);
       return { released: true };
@@ -393,12 +435,49 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       level: String(params.entry.level || "info"),
       text: String(params.entry.text || ""),
     });
+  } else if (method === "Network.requestWillBeSent" && params && state) {
+    const reqId = String(params.requestId || "");
+    const req = params.request;
+    if (reqId && req && req.url) {
+      const item = {
+        requestId: reqId,
+        ts: new Date().toISOString(),
+        method: String(req.method || "GET"),
+        url: redactUrlSecrets(String(req.url)),
+        resourceType: params.type ? String(params.type) : undefined,
+        failed: false,
+      };
+      state.network.push(item);
+      state.networkById.set(reqId, item);
+      while (state.network.length > MAX_LOGS_PER_TAB) {
+        const removed = state.network.shift();
+        if (removed) state.networkById.delete(removed.requestId);
+      }
+    }
+  } else if (method === "Network.responseReceived" && params && state) {
+    const reqId = String(params.requestId || "");
+    const resp = params.response;
+    const existing = state.networkById.get(reqId);
+    if (existing && resp) {
+      existing.status = typeof resp.status === "number" ? resp.status : undefined;
+      existing.statusText = resp.statusText ? String(resp.statusText) : undefined;
+      existing.mimeType = resp.mimeType ? String(resp.mimeType) : undefined;
+    }
   } else if (method === "Network.loadingFailed" && params) {
+    const reqId = String(params.requestId || "");
+    const errText = String(params.errorText || "unknown");
+    if (state) {
+      const existing = state.networkById.get(reqId);
+      if (existing) {
+        existing.failed = true;
+        existing.errorText = errText;
+      }
+    }
     pushTabLog(source.tabId, {
       ts: new Date().toISOString(),
       source: "network",
       level: "error",
-      text: `Network loadingFailed: ${String(params.errorText || "unknown")}`,
+      text: `Network loadingFailed: ${errText}`,
     });
   }
 });

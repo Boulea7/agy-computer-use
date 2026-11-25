@@ -3,7 +3,7 @@ name: agy-computer-use
 description: High-speed macOS desktop & real Chrome automation via persistent JS REPL (`cua_exec`), AX tree incremental diffs, ScreenCaptureKit Set-of-Mark (`annotate`), and high-DPI `zoom()`. Use when automating native macOS applications or real Chrome tabs via the `agy_cua` MCP server.
 ---
 
-# AGY Computer Use (v0.2)
+# AGY Computer Use (v0.3)
 
 Operate native macOS desktop apps (`desktop.*`) and real logged-in Google Chrome tabs (`chrome.*`) through the `agy_cua` MCP server's persistent JavaScript REPL.
 
@@ -12,11 +12,13 @@ Operate native macOS desktop apps (`desktop.*`) and real logged-in Google Chrome
 1. **Batch inside one `cua_exec` call**: Variables (`const`, `let`, `function`) persist across turns. Chain `inspect -> act -> wait -> diff` in a single script instead of emitting one tool call per click.
 2. **AX Diff First, Locators for Repeated/Shadow DOM, Pixels When Needed**:
    - Start with `desktop.getWindowState({ windowId })` or `tab.ax.snapshot()` / `tab.ax.write()`. Subsequent calls automatically return compact incremental diffs unless `disableDiff: true` is passed.
+   - Use `desktop.listMenus()` / `desktop.clickMenu({ path })` for macOS menu bar commands, and `desktop.pressKey({ ..., background: true })` for background `postToPid` shortcuts when supported by the target app.
    - For structured web pages, Shadow DOM controls, or form filling, use Playwright-style locators (`tab.getByRole`, `tab.getByLabel`, `tab.getByText`, `tab.locator`) and `tab.waitFor(...)`.
    - For reading/research pages, prefer `await tab.content()` (concise Markdown) over full AX snapshots.
-3. **SoM + Zoom for Precision**: When AX elements are missing (canvas, custom controls, dense toolbars), pass `annotate: true` to `desktop.getWindowState` / `desktop.screenshot` / `tab.screenshot({ annotate: true })`, or use `desktop.zoom(...)` / `tab.zoom(...)`.
-4. **Fail-Closed Chrome Tab Claiming**: Always pick the exact tab object returned by `await chrome.user.openTabs()` and pass it to `await chrome.user.claimTab(tabObj)`. Never fabricate or guess numeric tab IDs.
-5. **HUD & `Esc` Emergency Stop**: Call `await desktop.showHud()` before long multi-step desktop control sequences so the user sees a floating status pill and can abort anytime with `Esc`; `Stop` hooks call `hideHud()` automatically.
+3. **SoM + Zoom for Precision**: When AX elements are missing (canvas, custom controls, dense toolbars), pass `annotate: true` to `desktop.getWindowState` / `desktop.screenshot` / `tab.screenshot({ annotate: true })`, or use `desktop.zoom(...)` / `tab.zoom(...)` / `locator.screenshot()`.
+4. **Enterprise Web Controls**: Use `tab.setInputFiles(refOrSelector, files)` for file inputs (sensitive credential/OS dirs are blocked), `tab.frames()` + `tab.evalInFrame()` for nested iframes, `tab.network()` for sanitized request diagnostics, `tab.drag()` for pointer dragging, and `tab.getDialog()` / `tab.handleDialog()` for alerts/confirms.
+5. **Fail-Closed Chrome Tab Claiming**: Always pick the exact tab object returned by `await chrome.user.openTabs()` and pass it to `await chrome.user.claimTab(tabObj)`. Never fabricate or guess numeric tab IDs.
+6. **HUD & `Esc` Emergency Stop**: Call `await desktop.showHud()` before long multi-step desktop control sequences so the user sees a floating status pill and can abort anytime with `Esc`; `Stop` hooks call `hideHud()` automatically.
 
 ## macOS Desktop Workflow (`desktop.*`)
 

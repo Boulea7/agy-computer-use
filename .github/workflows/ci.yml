@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build native Swift bridge, .app bundle, and TypeScript
+        run: npm run build
+
+      - name: Validate Chrome extension & JSON manifests
+        run: |
+          node --check packages/chrome-extension/background.js
+          node --check packages/chrome-extension/popup.js
+          jq . packages/chrome-extension/manifest.json >/dev/null
+          jq . antigravity-plugin/plugin.json >/dev/null
+          jq . antigravity-plugin/hooks.json >/dev/null
+          jq . antigravity-plugin/mcp_config.json >/dev/null
+
+      - name: Verify signed app bundle
+        run: codesign -dvv "dist/app/AGY Computer Use.app"
+
+      - name: Run unit & MCP E2E tests
+        run: |
+          tsc -p tsconfig.test.json
+          node --test \
+            dist-tests/tests/ax-diff.test.js \
+            dist-tests/tests/repl.test.js \
+            dist-tests/tests/chrome-bridge.test.js \
+            dist-tests/tests/native-host.test.js \
+            dist-tests/tests/safety-and-hooks.test.js \
+            dist-tests/tests/mcp-e2e.test.js

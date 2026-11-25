@@ -328,10 +328,11 @@ export class MacOSBridgeClient {
         key: string;
         ref?: string;
         snapshotId?: string;
+        background?: boolean;
       }) => {
         let nativeId: string | undefined;
         let snapshotId = opts.snapshotId;
-        if (opts.ref) {
+        if (!opts.background && opts.ref) {
           if (opts.windowId == null) throw new Error("windowId is required when ref is supplied.");
           const resolved = this.resolveRef(opts.windowId, opts.ref, opts.snapshotId);
           nativeId = resolved.target.nativeId;
@@ -342,8 +343,15 @@ export class MacOSBridgeClient {
           key: opts.key,
           nativeId,
           snapshotId,
+          background: opts.background ?? false,
         });
       },
+
+      listMenus: (opts: { windowId?: number; pid?: number; maxDepth?: number } = {}) =>
+        this.call("list_menus", opts),
+
+      clickMenu: (opts: { windowId?: number; pid?: number; path: string[] }) =>
+        this.call("click_menu", opts),
 
       scroll: async (opts: {
         windowId?: number;

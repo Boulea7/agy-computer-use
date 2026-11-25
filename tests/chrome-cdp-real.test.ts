@@ -42,6 +42,14 @@ const TEST_HTML = `<!doctype html>
       <span id="confirm-status">Awaiting Confirm</span>
     </div>
 
+    <div>
+      <input id="file-input" type="file" />
+      <button id="fetch-btn" type="button">Ping API</button>
+      <span id="fetch-status">No Fetch</span>
+    </div>
+
+    <iframe id="subframe" src="/frame" width="320" height="80"></iframe>
+
     <ul id="task-list">
       <li>Baseline Item 1</li>
       <li>Baseline Item 2</li>
@@ -78,6 +86,12 @@ const TEST_HTML = `<!doctype html>
         const ok = window.confirm("Proceed with deploy?");
         document.getElementById("confirm-status").textContent = ok ? "Confirmed" : "Cancelled";
       }, 30);
+    });
+
+    document.getElementById("fetch-btn").addEventListener("click", async () => {
+      const r = await fetch("/api/ping?token=secret123&ok=1");
+      const j = await r.json();
+      document.getElementById("fetch-status").textContent = j.pong ? "API OK" : "API Fail";
     });
   </script>
 </body>
@@ -133,7 +147,22 @@ test("Real Google Chrome headless E2E: claimTab, locators, Shadow DOM, AX diff, 
   const prevConfigDir = process.env.AGY_CUA_CONFIG_DIR;
   process.env.AGY_CUA_CONFIG_DIR = tmpConfig;
 
-  const server = http.createServer((_req, res) => {
+  const tmpUploadDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cua-real-upload-"));
+  const tmpUploadFile = path.join(tmpUploadDir, "upload-demo.txt");
+  fs.writeFileSync(tmpUploadFile, "agy-upload-content");
+
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (reqUrl.pathname === "/frame") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end('<!doctype html><html><body><p id="frame-msg">Inside Iframe OK</p></body></html>');
+      return;
+    }
+    if (reqUrl.pathname === "/api/ping") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ pong: true }));
+      return;
+    }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(TEST_HTML);
   });
@@ -219,8 +248,42 @@ test("Real Google Chrome headless E2E: claimTab, locators, Shadow DOM, AX diff, 
     await tab.handleDialog({ accept: true });
     await tab.waitFor({ text: "Confirmed", timeoutMs: 5_000 });
 
+    // 7. v0.3: Sanitized network capture, iframe eval, file upload, locator.screenshot(), and web drag.
+    await tab.getByRole("button", { name: "Ping API" }).click();
+    await tab.waitFor({ text: "API OK", timeoutMs: 5_000 });
+    const netItems = await tab.network({ urlContains: "/api/ping" });
+    assert.ok(netItems.length >= 1, "Expected /api/ping in tab.network()");
+    assert.equal(netItems[0].status, 200);
+    assert.doesNotMatch(netItems[0].url, /secret123/);
+    assert.match(netItems[0].url, /REDACTED/);
+
+    const frames = await tab.frames();
+    const childFrame = frames.find((f) => f.url.includes("/frame"));
+    assert.ok(childFrame, "Expected child /frame in tab.frames()");
+    const frameText = await tab.evalInFrame<string>(
+      childFrame.frameId,
+      "document.getElementById('frame-msg')?.textContent || ''"
+    );
+    assert.equal(frameText, "Inside Iframe OK");
+
+    const uploadRes = await tab.setInputFiles("#file-input", [tmpUploadFile]);
+    assert.deepEqual(uploadRes.files, ["upload-demo.txt"]);
+    const uploadedName = await tab.eval<string>("document.getElementById('file-input')?.files?.[0]?.name || ''");
+    assert.equal(uploadedName, "upload-demo.txt");
+
+    const elemShot = await tab.getByRole("button", { name: "Add Task" }).screenshot();
+    createdShots.push(elemShot.filepath);
+    assert.ok(fs.existsSync(elemShot.filepath));
+    const elemBytes = fs.readFileSync(elemShot.filepath);
+    assert.equal(elemBytes[0], 0xff);
+    assert.equal(elemBytes[1], 0xd8);
+
+    const dragRes = await tab.drag({ fromX: 20, fromY: 20, toX: 140, toY: 140, steps: 5 });
+    assert.deepEqual(dragRes.to, [140, 140]);
+
     await browser.endTurn(true);
   } finally {
+    fs.rmSync(tmpUploadDir, { recursive: true, force: true });
     for (const shot of createdShots) {
       try {
         fs.unlinkSync(shot);

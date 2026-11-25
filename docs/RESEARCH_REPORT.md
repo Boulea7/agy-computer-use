@@ -187,3 +187,56 @@ Google AntiGravity (Rules + Skill + Stop Hook + `cua-operator` Subagent)
    - 新增 `src/chrome/native-host.ts` 与 `npm run pair:chrome -- --extension-id <id>`，自动注册独立 Native Host 清单 `com.boulea7.agy_chrome_bridge.json`（不触碰 Codex 原有 `com.openai.codexextension.json`），扩展端弹窗支持一键 **Auto-Pair**。
 6. **真实无头 Google Chrome 158 端到端集成测试**
    - 新增 `tests/chrome-cdp-real.test.ts` 与 `tests/native-host.test.ts`，在隔离临时 Profile 中启动真实 Chrome 158 验证 AX Diff、Shadow DOM Locator、Markdown 抽取、Web SoM 标注清理、2x `zoom` 与 `window.confirm` 弹窗处理全链路。
+
+
+---
+
+## 七、学术基准洞察、11 系统深度对比与实测 Benchmark（v0.3）
+
+### 7.1 权威 Benchmark 结论对工程架构的启示
+
+综合 **OSWorld / OSWorld-Pro**（跨应用桌面长链路）、**OSWorld-Human**（延迟与人类耗时对比）、**ScreenSpot-Pro**（4K 专业软件小图标定位）以及 **Cua-Bench**（多主题/多分辨率声明式环境）：
+
+1. **纯像素截图的“高分辨率坍塌”与“延迟税”**
+   - 在 ScreenSpot-Pro 等 4K 高分专业界面测试中，纯截图坐标点击极易受缩放噪声与微小按钮尺寸影响；而引入 **Accessibility Tree / DOM 文本结构** 后，元素定位准确率大幅跃升，并能用确定性引用直接点击。
+   - **OSWorld-Human** 实测揭示了另一个关键瓶颈：**端到端延迟**——人类几分钟完成的任务，纯 GUI 视觉循环 Agent 常因往返思考与视觉 Token 膨胀耗时拉长至 1.4x~2.7x 步数与十余分钟。
+2. **Code-Mode 批处理 + 混合感知是最优解**
+   - 能走结构化文本（AX Tree / Markdown / Locator）就绝不传整屏像素；必须看画面时用 **SoM 标注（`annotate`）+ 2x 局部 `zoom(rect)`** 解决 ScreenSpot-Pro 式精细定位痛点；必须连续多步操作时用 **持久化 JS REPL** 在单轮执行内完成 `填充 -> 点击 -> 等待 -> 增量 Diff -> 校验`。
+
+### 7.2 11 套主流 Computer Use / Browser 方案深度对比
+
+| 系统 / 项目 | 桌面控制面 | 真实 Chrome 登录态 | 持久 JS REPL 批处理 | 增量 AX Diff | 高分局部 Zoom | 菜单栏 / 后台按键 | 权限与运行依赖 |
+|---|---|---|---|---|---|---|---|
+| **OpenAI Codex (`unified-computer-use` + `chrome`)** | ✅ (`SkyComputerUseService`) | ✅ (Native Messaging 扩展) | ✅ (`cua_repl` 3 工具) | ✅ (`tab.ax.write`) | ❌（偏全窗截图） | ✅ / 部分支持 | 闭源，强依赖 ChatGPT 桌面端 |
+| **Claude Code (`computer_use` + Claude in Chrome)** | ✅ (macOS Preview) | ⚠️ 官方扩展有域名限制 | ❌（单步/Turn Batch） | ❌ | ✅ (`zoom` 工具) | 基础快捷键 | 闭源，依赖 Claude Desktop/CLI |
+| **AntiGravity 内置 (`browser` 子代理)** | ❌ | ❌（默认剥离 Cookie/Auth） | ❌ | ❌ | ❌ | ❌ | 内置隔离浏览器 |
+| **`steipete/Peekaboo`** | ✅ (Swift 6 + SCK + AX) | ❌（仅桌面层） | ❌（CLI-first） | ❌ | ❌（支持 `see --annotate`） | ✅ | 开源 MIT，macOS 15+ |
+| **`trycua/cua` (`cua-driver`)** | ✅ (Rust 跨平台) | ❌（主要配 VM/Lume） | ❌（~50 MCP 工具） | ❌ | ❌ | 窗口级 | 开源，跨 OS |
+| **`amontlabs/lcu`** | ✅（借壳 Codex 运行时） | ❌ | ⚠️ 视 Harness 而定 | ⚠️ 复用运行时 | ❌ | ⚠️ 复用运行时 | 开源，强依赖本机 ChatGPT.app |
+| **`microsoft/playwright-mcp` (Extension)** | ❌ | ✅（Playwright 扩展） | ❌（离散 MCP 工具） | ⚠️ 仅全量快照 | ❌ | ❌ | 开源 Apache-2.0 |
+| **`ChromeDevTools/chrome-devtools-mcp`** | ❌ | ⚠️ 需调试端口 | ❌（离散工具） | ❌ | ❌ | ❌ | 开源，偏向性能与网络排错 |
+| **`BrowserMCP/mcp` / `anomalyco/browser-control`** | ❌ | ✅ (MV3 扩展) | ❌（离散工具） | ❌ | ❌ | ❌ | 开源 |
+| **`Browser-Use` / `Stagehand`** | ❌ | ⚠️ 需外部接管/CDP | ⚠️ SDK/自建 Loop | ❌ | ❌ | ❌ | 开源，偏独立 Python/TS 框架 |
+| **`agy-computer-use` (v0.3 本项目)** | ✅ (`AGY Computer Use.app`) | ✅ (MV3 扩展 + CDP 双模) | ✅ (`cua_exec` 4 工具) | ✅ (`AXDiffStore` 稳定引用回收) | ✅ (`desktop.zoom` + `tab.zoom` + 元素截图) | ✅ (`listMenus`/`clickMenu` + `postToPid`) | **完全洁净室 MIT 开源** |
+
+### 7.3 本机实测 Benchmark（`npm run bench -- --json`）
+
+实测环境：`macOS 27.0.1 (Build 26A434)` / Apple Silicon `arm64` / `Node.js v26.13.1` / `Google Chrome 158`（40 行交互式 SaaS 仪表盘夹具 + Antigravity 活跃窗口）：
+
+| 测量项 | 实测耗时 | 负载大小 | 估算 Token (`chars/4`) | 压缩率 / 对比结论 |
+|---|---:|---:|---:|---|
+| macOS `desktop.listWindows()` (5 次中位数) | **1.1 ms** | — | — | 热常驻 `serve` 进程免冷启动 |
+| macOS `desktop.getWindowState()` 首次全量 AX | **22.4 ms** | 2,103 chars | ~526 tokens | 结构化控件树 + 坐标 |
+| macOS `desktop.getWindowState()` 无变化增量 Diff | **12.9 ms** | 131 chars | ~33 tokens | 节省 **93.8%** 上下文 |
+| macOS `ScreenCaptureKit` 窗口/屏幕截图 (`1440x810`) | **77.1 ms** | 74,371 bytes | 视觉按需调用 | 仅需像素验证时触发 |
+| Chrome 158 原始 CDP `Accessibility.getFullAXTree` JSON | 6.7 ms | 238,139 chars | ~59,535 tokens | 未裁剪原始树极易打爆上下文 |
+| Chrome 158 裁剪后紧凑 AX 快照 (`tab.ax.snapshot`) | **7.5 ms** | 22,557 chars | ~5,640 tokens | 较原始 CDP 缩减 **90.5%** |
+| Chrome 158 点击变更后的 **增量 AX Diff** | **10.0 ms** | **468 chars** | **~117 tokens** | 较原始 CDP 缩减 **99.8%**；较紧凑快照缩减 **97.9%** |
+| Chrome 158 `tab.content()` 正文 Markdown | **1.6 ms** | 971 chars | ~243 tokens | 网页阅读场景最低 Token 占用 |
+| Chrome 158 整页 JPEG 截图 | 51.7 ms | 106,197 bytes | 视觉按需调用 | 可选叠加网页 `w1..wN` SoM 标注 |
+| **5 步批量 `cua_exec` REPL 单轮执行** | **142.6 ms** | 1 次 MCP 往返 | — | `fill + click + waitFor + snapshot + network` 一轮跑完 |
+
+### 7.4 v0.3 新增工程能力摘要
+
+- **macOS 原生菜单栏与后台按键**：`desktop.listMenus()`、`desktop.clickMenu({ path: [...] })` 穿透 `AXMenu` 容器精确触达菜单项（含 Apple 菜单安全拦截）；`desktop.pressKey({ ..., background: true })` 支持通过 `CGEvent.postToPid` 向非前台窗口发送按键。
+- **Chrome 企业级交互补全**：`tab.setInputFiles()`（强制阻塞 `~/.ssh`、`~/.aws`、`~/.config/agy-computer-use/`、`/etc` 等敏感路径上传）、`tab.network()`（脱敏查询参数密钥，不存 Cookie/Auth Header）、`tab.frames()` / `tab.evalInFrame()`、`tab.drag()` 与 `locator.screenshot()`。

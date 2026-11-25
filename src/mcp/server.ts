@@ -9,7 +9,7 @@ import { ChromeBrowserClient } from "../chrome/browser-client.js";
 import { MacOSBridgeClient } from "../desktop/macos-client.js";
 import type { ImageOutput } from "../types.js";
 
-const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.2):
+const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.3):
 
 1. macOS Native Apps (desktop.*):
    - await desktop.status()
@@ -18,11 +18,13 @@ const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.2):
    - await desktop.launchApp("Calculator" | "com.apple.calculator")
    - await desktop.activateWindow(windowId)
    - await desktop.getWindowState({ windowId, includeText: true, includeScreenshot: false, annotate: false, disableDiff: false, query })
+   - await desktop.listMenus({ windowId, pid, maxDepth })
+   - await desktop.clickMenu({ windowId, pid, path: ["File", "New Window"] })
    - await desktop.waitFor({ windowId, query: "Save", timeoutMs: 10000 })
    - await desktop.click({ windowId, ref: "e3" } | { windowId, x, y, button, count, key })
    - await desktop.setValue({ windowId, ref: "e4", value: "text" })
    - await desktop.typeText({ windowId, text, ref })
-   - await desktop.pressKey({ windowId, key: "super+c" | "Return" | "Tab" })
+   - await desktop.pressKey({ windowId, key: "super+c" | "Return" | "Tab", background: false })
    - await desktop.scroll({ windowId, ref, deltaY: 300 })
    - await desktop.drag({ windowId, fromX, fromY, toX, toY })
    - await desktop.performAction({ windowId, ref, action: "Raise" | "Expand" })
@@ -41,9 +43,13 @@ const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.2):
    - await tab.ax.write("state" | "screenshot" | "both", { disableDiff, query, annotate })
    - await tab.ax.click("e5") / setValue("e6", "hello") / typeText("e6", "hello") / pressKey(null, "Return") / scroll("e1", "down", 400)
    - tab.locator(css) / getByRole(role, { name }) / getByText(text) / getByLabel(label) / getByPlaceholder(text) / getByTestId(id)
-     -> .first() / .nth(i) / .count() / .textContent() / .fill(v) / .click() / .check() / .uncheck() / .hover() / .waitFor()
+     -> .first() / .nth(i) / .count() / .textContent() / .fill(v) / .click() / .check() / .uncheck() / .hover() / .screenshot() / .waitFor()
    - await tab.waitFor({ text, selector, url, timeoutMs })
    - await tab.content({ maxChars: 16000 })
+   - await tab.setInputFiles("e7" | "input[type=file]", ["/path/to/file.txt"])
+   - await tab.frames() / await tab.evalInFrame(frameId, "document.title")
+   - await tab.network({ statusMin, failedOnly, urlContains, limit })
+   - await tab.drag({ fromX, fromY, toX, toY })
    - await tab.getDialog() / await tab.handleDialog({ accept: true, promptText })
    - await tab.screenshot({ annotate: true, fullPage: false })
    - await tab.zoom({ x, y, width, height })
@@ -110,7 +116,7 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
 
   const server = new McpServer({
     name: "agy-computer-use",
-    version: "0.2.0",
+    version: "0.3.0",
   });
 
   server.registerTool(

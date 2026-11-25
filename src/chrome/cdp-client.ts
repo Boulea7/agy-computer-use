@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
+import { redactUrlSecrets } from "../core/safety.js";
 
 interface CDPTarget {
   id: string;
@@ -29,6 +30,19 @@ export interface ChromeDialogInfo {
   message: string;
   defaultPrompt?: string;
   url?: string;
+}
+
+export interface NetworkEntry {
+  requestId: string;
+  ts: string;
+  method: string;
+  url: string;
+  resourceType?: string;
+  status?: number;
+  statusText?: string;
+  mimeType?: string;
+  failed: boolean;
+  errorText?: string;
 }
 
 export function discoverChromeDevToolsPort(): string | null {
@@ -59,6 +73,8 @@ export class DirectCdpClient {
       nextId: number;
       pending: Map<number, PendingCDP>;
       logs: LogEntry[];
+      network: NetworkEntry[];
+      networkById: Map<string, NetworkEntry>;
       dialog: ChromeDialogInfo | null;
     }
   >();
@@ -134,6 +150,8 @@ export class DirectCdpClient {
       nextId: 1,
       pending: new Map<number, PendingCDP>(),
       logs: [] as LogEntry[],
+      network: [] as NetworkEntry[],
+      networkById: new Map<string, NetworkEntry>(),
       dialog: null as ChromeDialogInfo | null,
     };
 
@@ -187,12 +205,53 @@ export class DirectCdpClient {
               text: entry.text,
             });
           }
+        } else if (msg.method === "Network.requestWillBeSent" && msg.params) {
+          const reqId = String(msg.params.requestId ?? "");
+          const req = msg.params.request as { method?: string; url?: string } | undefined;
+          if (reqId && req?.url) {
+            const item: NetworkEntry = {
+              requestId: reqId,
+              ts: new Date().toISOString(),
+              method: String(req.method ?? "GET"),
+              url: redactUrlSecrets(String(req.url)),
+              resourceType: msg.params.type ? String(msg.params.type) : undefined,
+              failed: false,
+            };
+            pushNetwork(session.network, session.networkById, item);
+          }
+        } else if (msg.method === "Network.responseReceived" && msg.params) {
+          const reqId = String(msg.params.requestId ?? "");
+          const resp = msg.params.response as { status?: number; statusText?: string; mimeType?: string; url?: string } | undefined;
+          const existing = session.networkById.get(reqId);
+          if (existing && resp) {
+            existing.status = typeof resp.status === "number" ? resp.status : undefined;
+            existing.statusText = resp.statusText ? String(resp.statusText) : undefined;
+            existing.mimeType = resp.mimeType ? String(resp.mimeType) : undefined;
+          } else if (reqId && resp?.url) {
+            pushNetwork(session.network, session.networkById, {
+              requestId: reqId,
+              ts: new Date().toISOString(),
+              method: "GET",
+              url: redactUrlSecrets(String(resp.url)),
+              status: typeof resp.status === "number" ? resp.status : undefined,
+              statusText: resp.statusText ? String(resp.statusText) : undefined,
+              mimeType: resp.mimeType ? String(resp.mimeType) : undefined,
+              failed: false,
+            });
+          }
         } else if (msg.method === "Network.loadingFailed" && msg.params) {
+          const reqId = String(msg.params.requestId ?? "");
+          const errText = String(msg.params.errorText ?? "unknown");
+          const existing = session.networkById.get(reqId);
+          if (existing) {
+            existing.failed = true;
+            existing.errorText = errText;
+          }
           pushLog(session.logs, {
             ts: new Date().toISOString(),
             source: "network",
             level: "error",
-            text: `Network loadingFailed: ${String(msg.params.errorText ?? "unknown")}`,
+            text: `Network loadingFailed: ${errText}`,
           });
         }
       } catch {
@@ -256,6 +315,10 @@ export class DirectCdpClient {
     return [...(this.sessions.get(targetId)?.logs ?? [])];
   }
 
+  getNetwork(targetId: string): NetworkEntry[] {
+    return [...(this.sessions.get(targetId)?.network ?? [])];
+  }
+
   getDialog(targetId: string): ChromeDialogInfo | null {
     return this.sessions.get(targetId)?.dialog ?? null;
   }
@@ -284,5 +347,16 @@ function pushLog(buf: LogEntry[], item: LogEntry): void {
   buf.push(item);
   if (buf.length > 100) {
     buf.shift();
+  }
+}
+
+function pushNetwork(buf: NetworkEntry[], byId: Map<string, NetworkEntry>, item: NetworkEntry): void {
+  buf.push(item);
+  byId.set(item.requestId, item);
+  while (buf.length > 100) {
+    const removed = buf.shift();
+    if (removed) {
+      byId.delete(removed.requestId);
+    }
   }
 }

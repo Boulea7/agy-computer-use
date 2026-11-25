@@ -5,7 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { IpcControlServer } from "../src/core/ipc-control.js";
-import { redactSensitiveText, validateBrowserUrl } from "../src/core/safety.js";
+import {
+  redactSensitiveText,
+  redactUrlSecrets,
+  validateBrowserUrl,
+  validateUploadFilePaths,
+} from "../src/core/safety.js";
 
 function runHookScript(scriptPath: string, env: NodeJS.ProcessEnv, stdinPayload?: string): Promise<{ code: number | null; stdout: string }> {
   return new Promise((resolve, reject) => {
@@ -47,6 +52,34 @@ test("redactSensitiveText masks bearer tokens and credentials", () => {
   assert.doesNotMatch(redacted, /abcdef1234567890xyz/);
   assert.doesNotMatch(redacted, /secret_session_value_123456/);
   assert.match(redacted, /\[REDACTED\]/);
+
+  const redactedUrl = redactUrlSecrets("https://api.example.com/v1/ping?token=supersecret&ok=1&api_key=abc");
+  assert.doesNotMatch(redactedUrl, /supersecret/);
+  assert.doesNotMatch(redactedUrl, /=abc/);
+  assert.match(redactedUrl, /ok=1/);
+});
+
+test("validateUploadFilePaths permits regular workspace files and blocks credential/OS paths", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cua-upload-test-"));
+  const okFile = path.join(tmpDir, "sample.txt");
+  fs.writeFileSync(okFile, "hello");
+
+  try {
+    const okRes = validateUploadFilePaths([okFile]);
+    assert.equal(okRes.ok, true);
+
+    assert.equal(validateUploadFilePaths([]).ok, false);
+    assert.equal(validateUploadFilePaths([path.join(tmpDir, "missing.txt")]).ok, false);
+    assert.equal(validateUploadFilePaths(["/etc/hosts"]).ok, false);
+
+    const fakeSensitiveDir = path.join(tmpDir, ".ssh");
+    fs.mkdirSync(fakeSensitiveDir);
+    const fakeKey = path.join(fakeSensitiveDir, "id_ed25519");
+    fs.writeFileSync(fakeKey, "dummy");
+    assert.equal(validateUploadFilePaths([fakeKey]).ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("plugin.json, hooks.json, and manifest.json conform to strict schema", () => {

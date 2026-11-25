@@ -1,4 +1,13 @@
 export type CdpSendFn = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
+export type CaptureClipFn = (rect: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scale?: number;
+  quality?: number;
+  emit?: boolean;
+}) => Promise<{ filepath: string; mimeType: string; base64: string }>;
 
 export interface LocatorStep {
   kind: "css" | "role" | "text" | "label" | "placeholder" | "testId";
@@ -179,14 +188,16 @@ export class TabLocator {
   constructor(
     private readonly sendCdp: CdpSendFn,
     private readonly query: LocatorQuery,
-    private readonly afterActionSettle: () => Promise<void>
+    private readonly afterActionSettle: () => Promise<void>,
+    private readonly captureClip?: CaptureClipFn
   ) {}
 
   private chain(step: LocatorStep): TabLocator {
     return new TabLocator(
       this.sendCdp,
       { steps: [...this.query.steps, step], index: undefined },
-      this.afterActionSettle
+      this.afterActionSettle,
+      this.captureClip
     );
   }
 
@@ -215,11 +226,11 @@ export class TabLocator {
   }
 
   first(): TabLocator {
-    return new TabLocator(this.sendCdp, { ...this.query, index: 0 }, this.afterActionSettle);
+    return new TabLocator(this.sendCdp, { ...this.query, index: 0 }, this.afterActionSettle, this.captureClip);
   }
 
   nth(index: number): TabLocator {
-    return new TabLocator(this.sendCdp, { ...this.query, index }, this.afterActionSettle);
+    return new TabLocator(this.sendCdp, { ...this.query, index }, this.afterActionSettle, this.captureClip);
   }
 
   private describe(): string {
@@ -369,6 +380,29 @@ export class TabLocator {
     const { cx, cy } = await this.scrollAndGetCenter(objectId);
     await this.sendCdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy });
     return { x: Math.round(cx), y: Math.round(cy) };
+  }
+
+  async screenshot(opts: { quality?: number; emit?: boolean } = {}) {
+    if (!this.captureClip) {
+      throw new Error("Element screenshot captureClip callback is not configured.");
+    }
+    await this.waitFor({ state: "visible", timeoutMs: 5_000 }).catch(() => {});
+    const objectId = await this.resolveSingleObjectId();
+    await this.scrollAndGetCenter(objectId);
+    const box = await this.boundingBox();
+    if (!box || box.width <= 0 || box.height <= 0) {
+      throw new Error(`Element ${this.describe()} has no visible bounding box.`);
+    }
+    const shot = await this.captureClip({
+      x: Math.max(0, box.x),
+      y: Math.max(0, box.y),
+      width: Math.max(4, box.width),
+      height: Math.max(4, box.height),
+      scale: 2,
+      quality: opts.quality ?? 88,
+      emit: opts.emit,
+    });
+    return { ...shot, box };
   }
 
   async click(opts: { button?: "left" | "right" | "middle"; clickCount?: number; settleMs?: number } = {}) {

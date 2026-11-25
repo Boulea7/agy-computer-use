@@ -3,10 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AXDiffStore, normalizeCDPAXTree, type CDPAXNode } from "../core/ax-diff.js";
-import { assertSafeBrowserUrl } from "../core/safety.js";
+import { assertSafeBrowserUrl, assertSafeUploadFilePaths } from "../core/safety.js";
 import type { ChromeTabInfo, ImageOutput, RefTarget } from "../types.js";
-import { DirectCdpClient, type ChromeDialogInfo, type LogEntry } from "./cdp-client.js";
-import { TabLocator, type CdpSendFn } from "./locators.js";
+import { DirectCdpClient, type ChromeDialogInfo, type LogEntry, type NetworkEntry } from "./cdp-client.js";
+import { TabLocator, type CaptureClipFn, type CdpSendFn } from "./locators.js";
 import { ChromeRelayServer } from "./relay-server.js";
 
 interface ClaimedTabHandle {
@@ -301,7 +301,36 @@ export class ChromeBrowserClient {
       }
     };
 
-    const rootLocator = new TabLocator(cdpFn, { steps: [] }, noopSettle);
+    const captureClip: CaptureClipFn = async (rect) => {
+      const res = (await self.sendCdp(handle, "Page.captureScreenshot", {
+        format: "jpeg",
+        quality: rect.quality ?? 92,
+        clip: {
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          scale: rect.scale ?? 2,
+        },
+      })) as { data: string };
+      const filepath = persistBrowserScreenshot(res.data);
+      const out = {
+        filepath,
+        mimeType: "image/jpeg",
+        base64: res.data,
+      };
+      if (rect.emit !== false) {
+        self.onImage?.({
+          base64: out.base64,
+          mimeType: out.mimeType,
+          filepath: out.filepath,
+          label: `Chrome clip tab ${handle.tabId}`,
+        });
+      }
+      return out;
+    };
+
+    const rootLocator = new TabLocator(cdpFn, { steps: [] }, noopSettle, captureClip);
 
     const evalPage = async <T = unknown>(expression: string): Promise<T> => {
       const res = (await self.sendCdp(handle, "Runtime.evaluate", {
@@ -508,40 +537,176 @@ export class ChromeBrowserClient {
 
       screenshot: captureScreenshot,
 
-      zoom: async (rect: { x: number; y: number; width: number; height: number; scale?: number; emit?: boolean }) => {
-        const res = (await self.sendCdp(handle, "Page.captureScreenshot", {
-          format: "jpeg",
-          quality: 92,
-          clip: {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-            scale: rect.scale ?? 2,
-          },
-        })) as { data: string };
-        const filepath = persistBrowserScreenshot(res.data);
-        const out = {
-          filepath,
-          mimeType: "image/jpeg",
-          base64: res.data,
-        };
-        if (rect.emit !== false) {
-          self.onImage?.({
-            base64: out.base64,
-            mimeType: out.mimeType,
-            filepath: out.filepath,
-            label: `Chrome zoom tab ${handle.tabId}`,
-          });
-        }
-        return out;
-      },
+      zoom: (rect: { x: number; y: number; width: number; height: number; scale?: number; emit?: boolean }) =>
+        captureClip({ ...rect, quality: 92 }),
 
       logs: async (): Promise<LogEntry[]> => {
         if (handle.mode === "extension") {
           return await self.relay.callExtension<LogEntry[]>("getLogs", { tabId: handle.tabId });
         }
         return handle.cdpTargetId ? self.cdp.getLogs(handle.cdpTargetId) : [];
+      },
+
+      network: async (opts: {
+        statusMin?: number;
+        failedOnly?: boolean;
+        urlContains?: string;
+        limit?: number;
+      } = {}): Promise<NetworkEntry[]> => {
+        let items: NetworkEntry[];
+        if (handle.mode === "extension") {
+          items = await self.relay.callExtension<NetworkEntry[]>("getNetwork", { tabId: handle.tabId });
+        } else {
+          items = handle.cdpTargetId ? self.cdp.getNetwork(handle.cdpTargetId) : [];
+        }
+        if (opts.failedOnly) {
+          items = items.filter((i) => i.failed || (typeof i.status === "number" && i.status >= 400));
+        }
+        if (typeof opts.statusMin === "number") {
+          items = items.filter((i) => typeof i.status === "number" && i.status >= opts.statusMin!);
+        }
+        if (opts.urlContains) {
+          const needle = opts.urlContains.toLowerCase();
+          items = items.filter((i) => i.url.toLowerCase().includes(needle));
+        }
+        if (typeof opts.limit === "number" && opts.limit > 0) {
+          items = items.slice(-opts.limit);
+        }
+        return items;
+      },
+
+      frames: async () => {
+        type RawFrameNode = {
+          frame: { id: string; parentId?: string; name?: string; url: string };
+          childFrames?: RawFrameNode[];
+        };
+        const res = (await self.sendCdp(handle, "Page.getFrameTree")) as { frameTree?: RawFrameNode };
+        const flat: Array<{ frameId: string; parentId?: string; name?: string; url: string }> = [];
+        const walk = (node?: RawFrameNode) => {
+          if (!node?.frame) return;
+          flat.push({
+            frameId: node.frame.id,
+            parentId: node.frame.parentId,
+            name: node.frame.name || undefined,
+            url: node.frame.url,
+          });
+          for (const child of node.childFrames ?? []) {
+            walk(child);
+          }
+        };
+        walk(res.frameTree);
+        return flat;
+      },
+
+      evalInFrame: async <T = unknown>(frameId: string, expression: string): Promise<T> => {
+        const world = (await self.sendCdp(handle, "Page.createIsolatedWorld", {
+          frameId,
+          worldName: "agy_cua",
+          grantUniveralAccess: false,
+        })) as { executionContextId?: number };
+        if (typeof world.executionContextId !== "number") {
+          throw new Error(`Failed to create isolated world in frame '${frameId}'.`);
+        }
+        const res = (await self.sendCdp(handle, "Runtime.evaluate", {
+          contextId: world.executionContextId,
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+        })) as {
+          result?: { value?: T };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        };
+        if (res.exceptionDetails) {
+          throw new Error(
+            res.exceptionDetails.exception?.description ??
+              res.exceptionDetails.text ??
+              `Frame evaluation failed in '${frameId}'`
+          );
+        }
+        return res.result?.value as T;
+      },
+
+      setInputFiles: async (refOrSelector: string, files: string[]) => {
+        const resolvedFiles = assertSafeUploadFilePaths(files);
+        if (/^e\d+$/.test(refOrSelector)) {
+          const target = handle.refs.get(refOrSelector);
+          if (!target?.backendDOMNodeId) {
+            throw new Error(`Unknown or non-DOM ref '${refOrSelector}'. Call tab.ax.snapshot() first.`);
+          }
+          await self.sendCdp(handle, "DOM.setFileInputFiles", {
+            backendNodeId: target.backendDOMNodeId,
+            files: resolvedFiles,
+          });
+          return { target: refOrSelector, files: resolvedFiles.map((f) => path.basename(f)) };
+        }
+
+        const evalRes = (await self.sendCdp(handle, "Runtime.evaluate", {
+          expression: `document.querySelector(${JSON.stringify(refOrSelector)})`,
+          returnByValue: false,
+        })) as { result?: { objectId?: string } };
+        const objectId = evalRes.result?.objectId;
+        if (!objectId) {
+          throw new Error(`File input not found for selector '${refOrSelector}'.`);
+        }
+        try {
+          await self.sendCdp(handle, "DOM.setFileInputFiles", {
+            objectId,
+            files: resolvedFiles,
+          });
+        } catch {
+          await self.sendCdp(handle, "DOM.getDocument", { depth: 0 });
+          const reqNode = (await self.sendCdp(handle, "DOM.requestNode", { objectId })) as { nodeId?: number };
+          if (typeof reqNode.nodeId !== "number" || reqNode.nodeId === 0) {
+            throw new Error(`Could not resolve DOM nodeId for '${refOrSelector}'.`);
+          }
+          await self.sendCdp(handle, "DOM.setFileInputFiles", {
+            nodeId: reqNode.nodeId,
+            files: resolvedFiles,
+          });
+        }
+        return { target: refOrSelector, files: resolvedFiles.map((f) => path.basename(f)) };
+      },
+
+      drag: async (opts: {
+        fromX: number;
+        fromY: number;
+        toX: number;
+        toY: number;
+        steps?: number;
+      }) => {
+        const steps = Math.max(2, Math.min(opts.steps ?? 10, 40));
+        await self.sendCdp(handle, "Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: opts.fromX,
+          y: opts.fromY,
+        });
+        await self.sendCdp(handle, "Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: opts.fromX,
+          y: opts.fromY,
+          button: "left",
+          clickCount: 1,
+        });
+        for (let i = 1; i <= steps; i += 1) {
+          const t = i / steps;
+          await self.sendCdp(handle, "Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: opts.fromX + (opts.toX - opts.fromX) * t,
+            y: opts.fromY + (opts.toY - opts.fromY) * t,
+            button: "left",
+          });
+        }
+        await self.sendCdp(handle, "Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: opts.toX,
+          y: opts.toY,
+          button: "left",
+          clickCount: 1,
+        });
+        return {
+          from: [Math.round(opts.fromX), Math.round(opts.fromY)],
+          to: [Math.round(opts.toX), Math.round(opts.toY)],
+        };
       },
 
       release: async () => {

@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a bug in agy-computer-use (macOS bridge, REPL, Chrome extension, or AntiGravity plugin)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please run `npm run doctor` (without `--show-token`) and never paste secrets or tokens from `pairing.json`.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run ...
+        2. Call cua_exec with ...
+        3. See error ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Redacted `npm run doctor` output
+      render: json
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "macOS 27.0.1 (arm64), Node v26.13.1, Chrome 158, AntiGravity 2.0"
+    validations:
+      required: true

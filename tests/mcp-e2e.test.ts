@@ -63,11 +63,21 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
           const abortCheck = await desktop.isAborted();
           const apps = await desktop.listApps();
           const wins = await desktop.listWindows();
+          let menuApp = null;
+          if (wins.length > 0) {
+            try {
+              const m = await desktop.listMenus({ windowId: wins[0].id, maxDepth: 1 });
+              menuApp = m.appName;
+            } catch {
+              menuApp = "unavailable";
+            }
+          }
           ({
             axTrusted: st.axTrusted,
             aborted: abortCheck.aborted,
             appCount: apps.length,
             winCount: wins.length,
+            menuApp,
             titledWindows: wins.filter((w) => w.title && w.title.length > 0).length
           })
         `,

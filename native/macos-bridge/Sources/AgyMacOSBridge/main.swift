@@ -72,8 +72,13 @@ struct AgyMacOSBridgeCLI {
         case "screenshot":
             let wid = intFlag(args, "--window-id")
             return try await CaptureEngine.capture(windowId: wid)
+        case "list-menus":
+            let wid = intFlag(args, "--window-id")
+            let pid = intFlag(args, "--pid")
+            let maxDepth = intFlag(args, "--max-depth") ?? 2
+            return try AXMenuEngine.listMenus(windowId: wid, pid: pid, maxDepth: maxDepth)
         default:
-            throw BridgeError(code: "UNKNOWN_COMMAND", message: "Unknown subcommand '\(cmd)'. Use: status | list-apps | list-windows | launch-app | activate-window | ax-snapshot | screenshot | serve")
+            throw BridgeError(code: "UNKNOWN_COMMAND", message: "Unknown subcommand '\(cmd)'. Use: status | list-apps | list-windows | list-menus | launch-app | activate-window | ax-snapshot | screenshot | serve")
         }
     }
 
@@ -256,13 +261,26 @@ struct AgyMacOSBridgeCLI {
                 throw BridgeError(code: "INVALID_PARAMS", message: "key is required")
             }
             let wid = params.int("windowId")
-            if let snapshotId = params.string("snapshotId"),
+            let background = params.bool("background") ?? false
+            if !background,
+               let snapshotId = params.string("snapshotId"),
                let nativeId = params.string("nativeId"),
                let targetWid = wid {
                 try AXSnapshotStore.shared.focusElement(snapshotId: snapshotId, windowId: targetWid, nativeId: nativeId)
             }
-            try InputEngine.pressKey(windowId: wid, chord: key)
+            try InputEngine.pressKey(windowId: wid, chord: key, background: background)
             return ["ok": true]
+        case "list_menus":
+            let wid = params.int("windowId")
+            let pid = params.int("pid")
+            let maxDepth = params.int("maxDepth") ?? 3
+            return try AXMenuEngine.listMenus(windowId: wid, pid: pid, maxDepth: maxDepth)
+        case "click_menu":
+            let wid = params.int("windowId")
+            let pid = params.int("pid")
+            let rawPath = params["path"]?.value as? [Any] ?? []
+            let path = rawPath.compactMap { $0 as? String }
+            return try AXMenuEngine.clickMenu(windowId: wid, pid: pid, path: path)
         case "screenshot":
             let wid = params.int("windowId")
             let maxDimension = params.int("maxDimension") ?? 1440
