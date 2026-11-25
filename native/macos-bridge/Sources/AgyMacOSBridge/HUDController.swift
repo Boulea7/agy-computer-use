@@ -34,6 +34,13 @@ final class AbortState: @unchecked Sendable {
         lock.unlock()
     }
 
+    func isGuardTakeoverEnabled() -> Bool {
+        lock.lock()
+        let val = guardTakeover
+        lock.unlock()
+        return val
+    }
+
     func recordAgentPointer(_ pt: CGPoint) {
         lock.lock()
         lastAgentPointer = pt

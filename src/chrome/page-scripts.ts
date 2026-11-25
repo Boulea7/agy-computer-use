@@ -85,6 +85,18 @@ export const WEB_SOM_CLEANUP_SCRIPT = `(() => {
 
 export const READABLE_CONTENT_SCRIPT = `((maxChars) => {
   const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+  const isHiddenEl = (el) => {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.getAttribute && el.getAttribute("aria-hidden") === "true") return true;
+    if (el.closest && el.closest('[aria-hidden="true"]')) return true;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) return true;
+    if (parseFloat(style.fontSize || "12") === 0) return true;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return true;
+    if (rect.right < -500 || rect.left > 20000 || rect.bottom < -500 || rect.top > 20000) return true;
+    return false;
+  };
   const root = document.querySelector("main, article, [role='main']") || document.body;
   const lines = ["# " + norm(document.title || "Untitled"), "URL: " + location.href, ""];
   const seen = new Set();
@@ -93,8 +105,7 @@ export const READABLE_CONTENT_SCRIPT = `((maxChars) => {
     const els = root.querySelectorAll("h1, h2, h3, h4, p, li, blockquote, pre, td, th, a[href]");
     for (const el of els) {
       if (el.closest("nav, footer, script, style, noscript")) continue;
-      const style = getComputedStyle(el);
-      if (style.display === "none" || style.visibility === "hidden") continue;
+      if (isHiddenEl(el)) continue;
       const tag = el.tagName.toLowerCase();
       if (tag === "a" && el.closest("p, li, h1, h2, h3, h4")) continue;
       const txt = norm(el.innerText || el.textContent || "");
@@ -203,16 +214,28 @@ export function buildWaitForScript(
  */
 export const STRUCTURED_EXTRACT_SCRIPT = `((opts = {}) => {
   const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+  const isHiddenEl = (el) => {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.getAttribute && el.getAttribute("aria-hidden") === "true") return true;
+    if (el.closest && el.closest('[aria-hidden="true"]')) return true;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) return true;
+    if (parseFloat(style.fontSize || "12") === 0) return true;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return true;
+    if (rect.right < -500 || rect.left > 20000 || rect.bottom < -500 || rect.top > 20000) return true;
+    return false;
+  };
   const maxTables = opts.maxTables || 10;
   const maxRows = opts.maxRows || 40;
   const maxLinks = opts.maxLinks || 40;
 
-  const headings = Array.from(document.querySelectorAll("h1, h2, h3")).slice(0, 30).map((h) => ({
+  const headings = Array.from(document.querySelectorAll("h1, h2, h3")).filter((h) => !isHiddenEl(h)).slice(0, 30).map((h) => ({
     level: Number(h.tagName.slice(1)),
     text: norm(h.innerText || h.textContent),
   })).filter((h) => h.text);
 
-  const tables = Array.from(document.querySelectorAll("table")).slice(0, maxTables).map((tbl) => {
+  const tables = Array.from(document.querySelectorAll("table")).filter((tbl) => !isHiddenEl(tbl)).slice(0, maxTables).map((tbl) => {
     const headerCells = Array.from(tbl.querySelectorAll("thead th, tr:first-child th"));
     const headers = headerCells.map((th) => norm(th.innerText || th.textContent));
     const explicitBody = Array.from(tbl.querySelectorAll("tbody tr"));
@@ -248,12 +271,12 @@ export const STRUCTURED_EXTRACT_SCRIPT = `((opts = {}) => {
     id: form.id || undefined,
     action: form.getAttribute("action") || undefined,
     method: (form.getAttribute("method") || "get").toLowerCase(),
-    fields: Array.from(form.querySelectorAll("input, textarea, select")).slice(0, 30).map(extractField),
+    fields: Array.from(form.querySelectorAll("input, textarea, select")).filter((el) => !isHiddenEl(el)).slice(0, 30).map(extractField),
   }));
 
-  const fields = Array.from(document.querySelectorAll("input, textarea, select")).slice(0, 50).map(extractField);
+  const fields = Array.from(document.querySelectorAll("input, textarea, select")).filter((el) => !isHiddenEl(el)).slice(0, 50).map(extractField);
 
-  const links = Array.from(document.querySelectorAll("a[href]")).slice(0, maxLinks).map((a) => ({
+  const links = Array.from(document.querySelectorAll("a[href]")).filter((a) => !isHiddenEl(a)).slice(0, maxLinks).map((a) => ({
     text: norm(a.innerText || a.textContent),
     href: a.href,
   })).filter((l) => l.text || l.href);
@@ -283,5 +306,138 @@ export function buildWebMcpCallScript(name: string, input: unknown): string {
       throw new Error("WebMCP tool not found: " + ${JSON.stringify(name)});
     }
     return await target.execute(${JSON.stringify(input ?? {})});
+  })()`;
+}
+
+/**
+ * Semantic in-page finder (similar to Claude in Chrome's `find` tool) supporting
+ * Shadow DOM traversal, interactive filtering, relevance scoring, and hit-test occlusion status.
+ */
+export function buildSemanticFindScript(
+  query: string,
+  opts: { interactiveOnly?: boolean; limit?: number } = {}
+): string {
+  return `(() => {
+    const rawQuery = ${JSON.stringify(query)};
+    const q = (rawQuery || "").replace(/\\s+/g, " ").trim().toLowerCase();
+    const interactiveOnly = ${Boolean(opts.interactiveOnly)};
+    const limit = ${Math.max(1, Math.min(opts.limit ?? 15, 50))};
+    if (!q) return [];
+
+    const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+    const isInteractiveTag = (el) => {
+      const tag = el.tagName.toLowerCase();
+      if (["button", "a", "input", "textarea", "select", "option", "summary"].includes(tag)) return true;
+      const role = (el.getAttribute("role") || "").toLowerCase();
+      if (["button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "tab", "menuitem", "switch"].includes(role)) return true;
+      const ti = el.getAttribute("tabindex");
+      return ti !== null && ti !== "-1";
+    };
+
+    const getName = (el) => {
+      const aria = el.getAttribute("aria-label");
+      if (aria) return norm(aria);
+      if (el.labels && el.labels.length) {
+        return norm(Array.from(el.labels).map((l) => l.textContent).join(" "));
+      }
+      if (el.id) {
+        try {
+          const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+          if (lbl) return norm(lbl.textContent);
+        } catch {}
+      }
+      return norm(el.getAttribute("placeholder") || el.getAttribute("title") || el.value || el.innerText || el.textContent || "");
+    };
+
+    const deepHit = (x, y) => {
+      let hit = document.elementFromPoint(x, y);
+      while (hit && hit.shadowRoot) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      return hit;
+    };
+
+    const ownsHit = (el, hit) => {
+      let cur = hit;
+      while (cur) {
+        if (cur === el || el.contains(cur)) return true;
+        const root = cur.getRootNode && cur.getRootNode();
+        cur = cur.parentElement || (root && root.host) || null;
+      }
+      return false;
+    };
+
+    const buildSelector = (el) => {
+      if (el.id) return "#" + CSS.escape(el.id);
+      const tid = el.getAttribute("data-testid");
+      if (tid) return '[data-testid="' + tid.replace(/"/g, '\\\\"') + '"]';
+      const aria = el.getAttribute("aria-label");
+      const tag = el.tagName.toLowerCase();
+      if (aria) return tag + '[aria-label="' + aria.replace(/"/g, '\\\\"') + '"]';
+      const nameAttr = el.getAttribute("name");
+      if (nameAttr) return tag + '[name="' + nameAttr.replace(/"/g, '\\\\"') + '"]';
+      return tag;
+    };
+
+    const all = [];
+    const collect = (root) => {
+      const tw = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      let node = tw.nextNode();
+      while (node) {
+        all.push(node);
+        if (node.shadowRoot) collect(node.shadowRoot);
+        node = tw.nextNode();
+      }
+    };
+    collect(document.body || document.documentElement);
+
+    const qTokens = q.split(/\\s+/).filter(Boolean);
+    const scored = [];
+    for (const el of all) {
+      const tag = el.tagName.toLowerCase();
+      if (tag === "script" || tag === "style" || tag === "noscript" || tag === "svg" || tag === "path") continue;
+      if (interactiveOnly && !isInteractiveTag(el)) continue;
+
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+
+      const name = getName(el);
+      const role = (el.getAttribute("role") || tag).toLowerCase();
+      const testId = el.getAttribute("data-testid") || "";
+      const hay = [name, role, testId, el.id || "", el.getAttribute("placeholder") || ""].join(" ").toLowerCase();
+
+      let score = 0;
+      const nameLower = name.toLowerCase();
+      if (nameLower === q) score = 100;
+      else if (nameLower.startsWith(q)) score = 80;
+      else if (nameLower.includes(q)) score = 65;
+      else if (hay.includes(q)) score = 50;
+      else if (qTokens.length > 1 && qTokens.every((t) => hay.includes(t))) score = 40;
+      if (score === 0) continue;
+      if (isInteractiveTag(el)) score += 10;
+
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const inViewport = cx >= 0 && cy >= 0 && cx <= window.innerWidth && cy <= window.innerHeight;
+      const obscured = inViewport ? !ownsHit(el, deepHit(cx, cy)) : false;
+
+      scored.push({
+        score,
+        tag,
+        role,
+        name: name.slice(0, 120),
+        selector: buildSelector(el),
+        visible: true,
+        obscured,
+        rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+      });
+    }
+
+    scored.sort((a, b) => b.score - a.score || (a.obscured ? 1 : 0) - (b.obscured ? 1 : 0));
+    return scored.slice(0, limit);
   })()`;
 }

@@ -1,15 +1,20 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { ActionLog } from "../core/action-log.js";
+import { assertDomainAccess } from "../core/app-policy.js";
 import { AXDiffStore, normalizeCDPAXTree, type CDPAXNode } from "../core/ax-diff.js";
+import { guardUntrustedText, scanUntrustedContent } from "../core/injection-guard.js";
+import { LoopGuard } from "../core/loop-guard.js";
 import { assertSafeBrowserUrl, assertSafeUploadFilePaths } from "../core/safety.js";
 import { persistScreenshot } from "../core/screenshots.js";
+import { TraceRecorder } from "../core/trace-recorder.js";
 import type { ImageOutput, RefTarget } from "../types.js";
 import { DirectCdpClient, type ChromeDialogInfo, type LogEntry, type NetworkEntry } from "./cdp-client.js";
 import { parseCdpKeyChord, parseCdpModifiers } from "./keys.js";
 import { TabLocator, type CaptureClipFn, type CdpSendFn } from "./locators.js";
 import {
   buildAdaptiveSettleScript,
+  buildSemanticFindScript,
   buildWaitForScript,
   buildWebMcpCallScript,
   READABLE_CONTENT_SCRIPT,
@@ -26,6 +31,7 @@ export interface ClaimedTabHandle {
   tabId: number;
   cdpTargetId?: string;
   windowId: number;
+  currentUrl?: string;
   snapshotId?: string;
   refs: Map<string, RefTarget>;
 }
@@ -38,34 +44,81 @@ export interface TabSessionContext {
   axDiff: AXDiffStore;
   onImage?: (img: ImageOutput) => void;
   actionLog?: ActionLog;
+  loopGuard?: LoopGuard;
+  traceRecorder?: TraceRecorder;
+  onInjectionWarning?: (msg: string) => void;
   onRemoved: (tabKey: string) => void;
 }
 
 export function createTabSession(ctx: TabSessionContext) {
-  const { handle, relay, cdp, axDiff, onImage, actionLog, onRemoved } = ctx;
+  const { handle, relay, cdp, axDiff, onImage, actionLog, loopGuard, traceRecorder, onInjectionWarning, onRemoved } = ctx;
   const cdpFn: CdpSendFn = <T = unknown>(method: string, params: Record<string, unknown> = {}) =>
     ctx.sendCdp<T>(handle, method, params);
 
+  const assertWritable = () => {
+    assertDomainAccess(handle.currentUrl, "write");
+  };
+
+  const emitInjectionWarnings = (warnings: string[], target: string, action: string) => {
+    for (const w of warnings) {
+      onInjectionWarning?.(w);
+      traceRecorder?.recordStep({
+        surface: "chrome",
+        action,
+        target,
+        ok: true,
+        elapsedMs: 0,
+        warning: w,
+      });
+    }
+  };
+
   const tracked = async <T>(action: string, target: string | undefined, fn: () => Promise<T>): Promise<T> => {
     const start = Date.now();
+    loopGuard?.beforeAction("chrome", action, target);
     try {
       const res = await fn();
+      const elapsedMs = Date.now() - start;
       actionLog?.record({
         surface: "chrome",
         action,
         target: target ? `${target} (tab:${handle.tabId})` : `tab:${handle.tabId}`,
         ok: true,
-        elapsedMs: Date.now() - start,
+        elapsedMs,
+      });
+      loopGuard?.afterAction("chrome", action, target, true);
+      const shot =
+        res && typeof res === "object" && "base64" in res && typeof (res as { base64?: unknown }).base64 === "string"
+          ? (res as unknown as ImageOutput)
+          : undefined;
+      traceRecorder?.recordStep({
+        surface: "chrome",
+        action,
+        target: target ? `${target} (tab:${handle.tabId})` : `tab:${handle.tabId}`,
+        ok: true,
+        elapsedMs,
+        screenshot: shot,
       });
       return res;
     } catch (err) {
+      const elapsedMs = Date.now() - start;
+      const message = (err as Error).message;
       actionLog?.record({
         surface: "chrome",
         action,
         target: target ? `${target} (tab:${handle.tabId})` : `tab:${handle.tabId}`,
         ok: false,
-        elapsedMs: Date.now() - start,
-        detail: (err as Error).message,
+        elapsedMs,
+        detail: message,
+      });
+      loopGuard?.afterAction("chrome", action, target, false);
+      traceRecorder?.recordStep({
+        surface: "chrome",
+        action,
+        target: target ? `${target} (tab:${handle.tabId})` : `tab:${handle.tabId}`,
+        ok: false,
+        elapsedMs,
+        detail: message,
       });
       throw err;
     }
@@ -237,76 +290,111 @@ export function createTabSession(ctx: TabSessionContext) {
   };
 
   const takeAxSnapshot = async (
-    opts: { disableDiff?: boolean; query?: string; includeScreenshot?: boolean; annotate?: boolean } = {}
-  ) => {
-    const [meta, treeRes] = await Promise.all([
-      evalPage<{ title: string; url: string }>("({ title: document.title, url: location.href })"),
-      ctx.sendCdp(handle, "Accessibility.getFullAXTree") as Promise<{ nodes?: CDPAXNode[] }>,
-    ]);
-    const snapshotId = `web_${crypto.randomBytes(5).toString("hex")}`;
-    const normalized = normalizeCDPAXTree(treeRes.nodes ?? []);
-    const header = `[Chrome Tab ${handle.tabId} | ${JSON.stringify(meta.title)} | ${meta.url} | ${snapshotId}]`;
-    const formatted = axDiff.format({
-      targetKey: `tab:${handle.tabKey}`,
-      snapshotId,
-      header,
-      root: normalized,
-      disableDiff: opts.disableDiff,
-      query: opts.query,
+    opts: {
+      disableDiff?: boolean;
+      interactiveOnly?: boolean;
+      query?: string;
+      includeScreenshot?: boolean;
+      annotate?: boolean;
+    } = {}
+  ) =>
+    tracked("ax.snapshot", opts.interactiveOnly ? "interactive" : undefined, async () => {
+      const [meta, treeRes] = await Promise.all([
+        evalPage<{ title: string; url: string }>("({ title: document.title, url: location.href })"),
+        ctx.sendCdp(handle, "Accessibility.getFullAXTree") as Promise<{ nodes?: CDPAXNode[] }>,
+      ]);
+      handle.currentUrl = meta.url;
+      assertDomainAccess(meta.url, "read");
+
+      const snapshotId = `web_${crypto.randomBytes(5).toString("hex")}`;
+      const normalized = normalizeCDPAXTree(treeRes.nodes ?? []);
+      const header = `[Chrome Tab ${handle.tabId} | ${JSON.stringify(meta.title)} | ${meta.url} | ${snapshotId}]`;
+      const formatted = axDiff.format({
+        targetKey: `tab:${handle.tabKey}`,
+        snapshotId,
+        header,
+        root: normalized,
+        disableDiff: opts.disableDiff,
+        interactiveOnly: opts.interactiveOnly,
+        query: opts.query,
+      });
+      handle.snapshotId = snapshotId;
+      handle.refs = formatted.refs;
+      loopGuard?.recordSnapshotHash(`tab:${handle.tabKey}`, formatted.text);
+
+      const guarded = guardUntrustedText(formatted.text, `Chrome tab ${handle.tabId} (${meta.url})`);
+      if (guarded.warnings.length > 0) {
+        emitInjectionWarnings(guarded.warnings, `tab:${handle.tabId}`, "ax.guard");
+      }
+
+      let screenshot: Awaited<ReturnType<typeof captureScreenshot>> | undefined;
+      if (opts.includeScreenshot) {
+        screenshot = await captureScreenshot({ annotate: opts.annotate, emit: true });
+        traceRecorder?.attachLatestScreenshot(screenshot);
+      }
+
+      return {
+        snapshotId,
+        title: meta.title,
+        url: meta.url,
+        text: guarded.text,
+        isDiff: formatted.isDiff,
+        screenshot,
+        ...(guarded.warnings.length > 0 ? { injectionWarnings: guarded.warnings } : {}),
+      };
     });
-    handle.snapshotId = snapshotId;
-    handle.refs = formatted.refs;
 
-    let screenshot: Awaited<ReturnType<typeof captureScreenshot>> | undefined;
-    if (opts.includeScreenshot) {
-      screenshot = await captureScreenshot({ annotate: opts.annotate, emit: true });
-    }
-
-    return {
-      snapshotId,
-      title: meta.title,
-      url: meta.url,
-      text: formatted.text,
-      isDiff: formatted.isDiff,
-      screenshot,
-    };
-  };
-
-  const rootLocator = new TabLocator(cdpFn, { steps: [] }, adaptiveSettle, captureClip);
+  const rootLocator = new TabLocator(cdpFn, { steps: [] }, adaptiveSettle, captureClip, {
+    onBeforeWrite: (action, target) => {
+      assertWritable();
+      loopGuard?.beforeAction("chrome", action, target);
+    },
+    onAfterWrite: (action, target, ok, elapsedMs, detail) => {
+      const scopedTarget = `${target} (tab:${handle.tabId})`;
+      actionLog?.record({ surface: "chrome", action, target: scopedTarget, ok, elapsedMs, detail });
+      loopGuard?.afterAction("chrome", action, target, ok);
+      traceRecorder?.recordStep({ surface: "chrome", action, target: scopedTarget, ok, elapsedMs, detail });
+    },
+  });
 
   return {
     id: handle.tabId,
     windowId: handle.windowId,
     mode: handle.mode,
 
-    goto: async (url: string, opts: { settleMs?: number } = {}) => {
-      assertSafeBrowserUrl(url);
-      const nav = await ctx.sendCdp(handle, "Page.navigate", { url });
-      await adaptiveSettle(opts.settleMs);
-      return nav;
-    },
+    goto: async (url: string, opts: { settleMs?: number } = {}) =>
+      tracked("goto", url, async () => {
+        assertSafeBrowserUrl(url);
+        assertDomainAccess(url, "read");
+        const nav = await ctx.sendCdp(handle, "Page.navigate", { url });
+        handle.currentUrl = url;
+        await adaptiveSettle(opts.settleMs);
+        return nav;
+      }),
 
     back: async () => {
       const hist = (await ctx.sendCdp(handle, "Page.getNavigationHistory")) as {
         currentIndex: number;
-        entries: Array<{ id: number }>;
+        entries: Array<{ id: number; url?: string }>;
       };
       if (hist.currentIndex > 0) {
-        await ctx.sendCdp(handle, "Page.navigateToHistoryEntry", {
-          entryId: hist.entries[hist.currentIndex - 1].id,
-        });
+        const prev = hist.entries[hist.currentIndex - 1];
+        if (prev.url) assertDomainAccess(prev.url, "read");
+        await ctx.sendCdp(handle, "Page.navigateToHistoryEntry", { entryId: prev.id });
+        if (prev.url) handle.currentUrl = prev.url;
       }
     },
 
     forward: async () => {
       const hist = (await ctx.sendCdp(handle, "Page.getNavigationHistory")) as {
         currentIndex: number;
-        entries: Array<{ id: number }>;
+        entries: Array<{ id: number; url?: string }>;
       };
       if (hist.currentIndex + 1 < hist.entries.length) {
-        await ctx.sendCdp(handle, "Page.navigateToHistoryEntry", {
-          entryId: hist.entries[hist.currentIndex + 1].id,
-        });
+        const next = hist.entries[hist.currentIndex + 1];
+        if (next.url) assertDomainAccess(next.url, "read");
+        await ctx.sendCdp(handle, "Page.navigateToHistoryEntry", { entryId: next.id });
+        if (next.url) handle.currentUrl = next.url;
       }
     },
 
@@ -316,15 +404,69 @@ export function createTabSession(ctx: TabSessionContext) {
 
     eval: evalPage,
 
-    content: async (opts: { maxChars?: number } = {}): Promise<string> => {
-      const maxChars = opts.maxChars ?? 16_000;
-      return await evalPage<string>(`(${READABLE_CONTENT_SCRIPT})(${Number(maxChars)})`);
-    },
+    content: async (opts: { maxChars?: number } = {}): Promise<string> =>
+      tracked("content", undefined, async () => {
+        const maxChars = opts.maxChars ?? 16_000;
+        const md = await evalPage<string>(`(${READABLE_CONTENT_SCRIPT})(${Number(maxChars)})`);
+        const guarded = guardUntrustedText(md, `Chrome content tab ${handle.tabId}`);
+        if (guarded.warnings.length > 0) {
+          emitInjectionWarnings(guarded.warnings, `tab:${handle.tabId}`, "content.guard");
+        }
+        return guarded.text;
+      }),
 
     extract: async (opts: { maxTables?: number; maxRows?: number; maxLinks?: number } = {}) =>
-      tracked("extract", undefined, async () =>
-        await evalPage(`(${STRUCTURED_EXTRACT_SCRIPT})(${JSON.stringify(opts)})`)
+      tracked("extract", undefined, async () => {
+        const res = await evalPage<Record<string, unknown>>(
+          `(${STRUCTURED_EXTRACT_SCRIPT})(${JSON.stringify(opts)})`
+        );
+        const scan = scanUntrustedContent(JSON.stringify(res));
+        if (scan.suspicious) {
+          const msg = `Untrusted structured extract from tab ${handle.tabId} matched prompt-injection patterns (${scan.matches.join(", ")}).`;
+          emitInjectionWarnings([msg], `tab:${handle.tabId}`, "extract.guard");
+          return { ...res, injectionWarnings: [msg] };
+        }
+        return res;
+      }),
+
+    find: async (query: string, opts: { interactiveOnly?: boolean; limit?: number } = {}) =>
+      tracked("find", query, async () =>
+        await evalPage<
+          Array<{
+            score: number;
+            tag: string;
+            role: string;
+            name: string;
+            selector: string;
+            visible: boolean;
+            obscured: boolean;
+            rect: { x: number; y: number; width: number; height: number };
+          }>
+        >(buildSemanticFindScript(query, opts))
       ),
+
+    setViewport: async (
+      opts: { width?: number; height?: number; deviceScaleFactor?: number; mobile?: boolean; reset?: boolean } = {}
+    ) =>
+      tracked("setViewport", opts.reset ? "reset" : `${opts.width ?? 1280}x${opts.height ?? 800}`, async () => {
+        if (opts.reset) {
+          await ctx.sendCdp(handle, "Emulation.clearDeviceMetricsOverride");
+          return { reset: true };
+        }
+        const width = Math.max(200, Math.min(opts.width ?? 1280, 4096));
+        const height = Math.max(200, Math.min(opts.height ?? 800, 4096));
+        const deviceScaleFactor = opts.deviceScaleFactor ?? 2;
+        const mobile = Boolean(opts.mobile);
+        await ctx.sendCdp(handle, "Emulation.setDeviceMetricsOverride", {
+          width,
+          height,
+          deviceScaleFactor,
+          mobile,
+          screenWidth: width,
+          screenHeight: height,
+        });
+        return { width, height, deviceScaleFactor, mobile };
+      }),
 
     selectOption: async (
       refOrSelector: string,
@@ -332,6 +474,7 @@ export function createTabSession(ctx: TabSessionContext) {
       opts: { settleMs?: number } = {}
     ) =>
       tracked("selectOption", refOrSelector, async () => {
+        assertWritable();
         const fnDecl = `function(targetVal) {
           const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
           const options = Array.from(this.options || []);
@@ -396,9 +539,10 @@ export function createTabSession(ctx: TabSessionContext) {
           tools: Array<{ name: string; description?: string; inputSchema?: unknown }>;
         }>(WEBMCP_DISCOVER_SCRIPT),
       call: async <T = unknown>(name: string, input?: unknown): Promise<T> =>
-        await tracked("webmcp.call", name, async () =>
-          await evalPage<T>(buildWebMcpCallScript(name, input))
-        ),
+        await tracked("webmcp.call", name, async () => {
+          assertWritable();
+          return await evalPage<T>(buildWebMcpCallScript(name, input));
+        }),
     }),
 
     waitFor: async (opts: {
@@ -458,10 +602,13 @@ export function createTabSession(ctx: TabSessionContext) {
     getByPlaceholder: (text: string, opts?: { exact?: boolean }) => rootLocator.getByPlaceholder(text, opts),
     getByTestId: (id: string) => rootLocator.getByTestId(id),
 
-    screenshot: captureScreenshot,
+    screenshot: (opts: { fullPage?: boolean; quality?: number; annotate?: boolean; emit?: boolean } = {}) =>
+      tracked("screenshot", opts.annotate ? "som" : undefined, () => captureScreenshot(opts)),
 
     zoom: (rect: { x: number; y: number; width: number; height: number; scale?: number; emit?: boolean }) =>
-      captureClip({ ...rect, quality: 92 }),
+      tracked("zoom", `${Math.round(rect.width)}x${Math.round(rect.height)}`, () =>
+        captureClip({ ...rect, quality: 92 })
+      ),
 
     logs: async (): Promise<LogEntry[]> => {
       if (handle.mode === "extension") {
@@ -546,83 +693,87 @@ export function createTabSession(ctx: TabSessionContext) {
       return res.result?.value as T;
     },
 
-    setInputFiles: async (refOrSelector: string, files: string[]) => {
-      const resolvedFiles = assertSafeUploadFilePaths(files);
-      if (/^e\d+$/.test(refOrSelector)) {
-        const target = handle.refs.get(refOrSelector);
-        if (!target?.backendDOMNodeId) {
-          throw new Error(`Unknown or non-DOM ref '${refOrSelector}'. Call tab.ax.snapshot() first.`);
+    setInputFiles: async (refOrSelector: string, files: string[]) =>
+      tracked("setInputFiles", refOrSelector, async () => {
+        assertWritable();
+        const resolvedFiles = assertSafeUploadFilePaths(files);
+        if (/^e\d+$/.test(refOrSelector)) {
+          const target = handle.refs.get(refOrSelector);
+          if (!target?.backendDOMNodeId) {
+            throw new Error(`Unknown or non-DOM ref '${refOrSelector}'. Call tab.ax.snapshot() first.`);
+          }
+          await ctx.sendCdp(handle, "DOM.setFileInputFiles", {
+            backendNodeId: target.backendDOMNodeId,
+            files: resolvedFiles,
+          });
+          return { target: refOrSelector, files: resolvedFiles.map((f) => path.basename(f)) };
         }
-        await ctx.sendCdp(handle, "DOM.setFileInputFiles", {
-          backendNodeId: target.backendDOMNodeId,
-          files: resolvedFiles,
-        });
+
+        const evalRes = (await ctx.sendCdp(handle, "Runtime.evaluate", {
+          expression: `document.querySelector(${JSON.stringify(refOrSelector)})`,
+          returnByValue: false,
+        })) as { result?: { objectId?: string } };
+        const objectId = evalRes.result?.objectId;
+        if (!objectId) {
+          throw new Error(`File input not found for selector '${refOrSelector}'.`);
+        }
+        try {
+          await ctx.sendCdp(handle, "DOM.setFileInputFiles", {
+            objectId,
+            files: resolvedFiles,
+          });
+        } catch {
+          // Older Chromium builds require DOM.getDocument before DOM.requestNode resolves a nodeId.
+          await ctx.sendCdp(handle, "DOM.getDocument", { depth: 0 });
+          const reqNode = (await ctx.sendCdp(handle, "DOM.requestNode", { objectId })) as { nodeId?: number };
+          if (typeof reqNode.nodeId !== "number" || reqNode.nodeId === 0) {
+            throw new Error(`Could not resolve DOM nodeId for '${refOrSelector}'.`);
+          }
+          await ctx.sendCdp(handle, "DOM.setFileInputFiles", {
+            nodeId: reqNode.nodeId,
+            files: resolvedFiles,
+          });
+        }
         return { target: refOrSelector, files: resolvedFiles.map((f) => path.basename(f)) };
-      }
+      }),
 
-      const evalRes = (await ctx.sendCdp(handle, "Runtime.evaluate", {
-        expression: `document.querySelector(${JSON.stringify(refOrSelector)})`,
-        returnByValue: false,
-      })) as { result?: { objectId?: string } };
-      const objectId = evalRes.result?.objectId;
-      if (!objectId) {
-        throw new Error(`File input not found for selector '${refOrSelector}'.`);
-      }
-      try {
-        await ctx.sendCdp(handle, "DOM.setFileInputFiles", {
-          objectId,
-          files: resolvedFiles,
-        });
-      } catch {
-        // Older Chromium builds require DOM.getDocument before DOM.requestNode resolves a nodeId.
-        await ctx.sendCdp(handle, "DOM.getDocument", { depth: 0 });
-        const reqNode = (await ctx.sendCdp(handle, "DOM.requestNode", { objectId })) as { nodeId?: number };
-        if (typeof reqNode.nodeId !== "number" || reqNode.nodeId === 0) {
-          throw new Error(`Could not resolve DOM nodeId for '${refOrSelector}'.`);
-        }
-        await ctx.sendCdp(handle, "DOM.setFileInputFiles", {
-          nodeId: reqNode.nodeId,
-          files: resolvedFiles,
-        });
-      }
-      return { target: refOrSelector, files: resolvedFiles.map((f) => path.basename(f)) };
-    },
-
-    drag: async (opts: { fromX: number; fromY: number; toX: number; toY: number; steps?: number }) => {
-      const steps = Math.max(2, Math.min(opts.steps ?? 10, 40));
-      await ctx.sendCdp(handle, "Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        x: opts.fromX,
-        y: opts.fromY,
-      });
-      await ctx.sendCdp(handle, "Input.dispatchMouseEvent", {
-        type: "mousePressed",
-        x: opts.fromX,
-        y: opts.fromY,
-        button: "left",
-        clickCount: 1,
-      });
-      for (let i = 1; i <= steps; i += 1) {
-        const t = i / steps;
+    drag: async (opts: { fromX: number; fromY: number; toX: number; toY: number; steps?: number }) =>
+      tracked("drag", `${Math.round(opts.fromX)},${Math.round(opts.fromY)}->${Math.round(opts.toX)},${Math.round(opts.toY)}`, async () => {
+        assertWritable();
+        const steps = Math.max(2, Math.min(opts.steps ?? 10, 40));
         await ctx.sendCdp(handle, "Input.dispatchMouseEvent", {
           type: "mouseMoved",
-          x: opts.fromX + (opts.toX - opts.fromX) * t,
-          y: opts.fromY + (opts.toY - opts.fromY) * t,
-          button: "left",
+          x: opts.fromX,
+          y: opts.fromY,
         });
-      }
-      await ctx.sendCdp(handle, "Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        x: opts.toX,
-        y: opts.toY,
-        button: "left",
-        clickCount: 1,
-      });
-      return {
-        from: [Math.round(opts.fromX), Math.round(opts.fromY)],
-        to: [Math.round(opts.toX), Math.round(opts.toY)],
-      };
-    },
+        await ctx.sendCdp(handle, "Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: opts.fromX,
+          y: opts.fromY,
+          button: "left",
+          clickCount: 1,
+        });
+        for (let i = 1; i <= steps; i += 1) {
+          const t = i / steps;
+          await ctx.sendCdp(handle, "Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: opts.fromX + (opts.toX - opts.fromX) * t,
+            y: opts.fromY + (opts.toY - opts.fromY) * t,
+            button: "left",
+          });
+        }
+        await ctx.sendCdp(handle, "Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: opts.toX,
+          y: opts.toY,
+          button: "left",
+          clickCount: 1,
+        });
+        return {
+          from: [Math.round(opts.fromX), Math.round(opts.fromY)],
+          to: [Math.round(opts.toX), Math.round(opts.toY)],
+        };
+      }),
 
     release: async () => {
       if (handle.mode === "extension") {
@@ -646,7 +797,7 @@ export function createTabSession(ctx: TabSessionContext) {
       snapshot: takeAxSnapshot,
       write: async (
         mode: "state" | "screenshot" | "both" = "state",
-        opts: { disableDiff?: boolean; query?: string; annotate?: boolean } = {}
+        opts: { disableDiff?: boolean; interactiveOnly?: boolean; query?: string; annotate?: boolean } = {}
       ) => {
         if (mode === "screenshot") {
           const shot = await captureScreenshot({ annotate: opts.annotate, emit: true });
@@ -654,6 +805,7 @@ export function createTabSession(ctx: TabSessionContext) {
         }
         return await takeAxSnapshot({
           disableDiff: opts.disableDiff,
+          interactiveOnly: opts.interactiveOnly,
           query: opts.query,
           includeScreenshot: mode === "both",
           annotate: opts.annotate,
@@ -665,6 +817,7 @@ export function createTabSession(ctx: TabSessionContext) {
         opts: { button?: "left" | "right" | "middle"; clickCount?: number; key?: string; settleMs?: number } = {}
       ) =>
         tracked("ax.click", ref, async () => {
+          assertWritable();
           const cachedTarget = handle.refs.get(ref);
           let resolvedRef = ref;
           let healedFrom: string | undefined;
@@ -704,77 +857,83 @@ export function createTabSession(ctx: TabSessionContext) {
             : { clicked: resolvedRef, x: Math.round(center.cx), y: Math.round(center.cy) };
         }),
 
-      setValue: async (ref: string, value: string) => {
-        const target = handle.refs.get(ref);
-        if (!target?.backendDOMNodeId) {
-          throw new Error(`Unknown or non-DOM ref '${ref}'. Call tab.ax.snapshot() first.`);
-        }
-        await ctx.sendCdp(handle, "DOM.focus", { backendNodeId: target.backendDOMNodeId });
-        const resolved = (await ctx.sendCdp(handle, "DOM.resolveNode", {
-          backendNodeId: target.backendDOMNodeId,
-        })) as { object?: { objectId?: string } };
-        const objectId = resolved.object?.objectId;
-        if (!objectId) {
-          throw new Error(`Could not resolve DOM node for '${ref}'.`);
-        }
-        await ctx.sendCdp(handle, "Runtime.callFunctionOn", {
-          objectId,
-          arguments: [{ value }],
-          functionDeclaration: `function(val) {
-            this.focus();
-            if ("value" in this) {
-              const proto = Object.getPrototypeOf(this);
-              const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
-              if (desc && desc.set) { desc.set.call(this, val); } else { this.value = val; }
-            } else if (this.isContentEditable) {
-              this.textContent = val;
-            }
-            this.dispatchEvent(new Event("input", { bubbles: true }));
-            this.dispatchEvent(new Event("change", { bubbles: true }));
-          }`,
-        });
-        return { ref, valueLength: value.length };
-      },
-
-      typeText: async (ref: string | null, text: string) => {
-        if (ref) {
+      setValue: async (ref: string, value: string) =>
+        tracked("ax.setValue", ref, async () => {
+          assertWritable();
           const target = handle.refs.get(ref);
           if (!target?.backendDOMNodeId) {
             throw new Error(`Unknown or non-DOM ref '${ref}'. Call tab.ax.snapshot() first.`);
           }
           await ctx.sendCdp(handle, "DOM.focus", { backendNodeId: target.backendDOMNodeId });
-        }
-        await ctx.sendCdp(handle, "Input.insertText", { text });
-        return { typed: text.length };
-      },
+          const resolved = (await ctx.sendCdp(handle, "DOM.resolveNode", {
+            backendNodeId: target.backendDOMNodeId,
+          })) as { object?: { objectId?: string } };
+          const objectId = resolved.object?.objectId;
+          if (!objectId) {
+            throw new Error(`Could not resolve DOM node for '${ref}'.`);
+          }
+          await ctx.sendCdp(handle, "Runtime.callFunctionOn", {
+            objectId,
+            arguments: [{ value }],
+            functionDeclaration: `function(val) {
+              this.focus();
+              if ("value" in this) {
+                const proto = Object.getPrototypeOf(this);
+                const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+                if (desc && desc.set) { desc.set.call(this, val); } else { this.value = val; }
+              } else if (this.isContentEditable) {
+                this.textContent = val;
+              }
+              this.dispatchEvent(new Event("input", { bubbles: true }));
+              this.dispatchEvent(new Event("change", { bubbles: true }));
+            }`,
+          });
+          return { ref, valueLength: value.length };
+        }),
 
-      pressKey: async (ref: string | null, chord: string, opts: { settleMs?: number } = {}) => {
-        if (ref) {
-          const target = handle.refs.get(ref);
-          if (target?.backendDOMNodeId) {
+      typeText: async (ref: string | null, text: string) =>
+        tracked("ax.typeText", ref ?? undefined, async () => {
+          assertWritable();
+          if (ref) {
+            const target = handle.refs.get(ref);
+            if (!target?.backendDOMNodeId) {
+              throw new Error(`Unknown or non-DOM ref '${ref}'. Call tab.ax.snapshot() first.`);
+            }
             await ctx.sendCdp(handle, "DOM.focus", { backendNodeId: target.backendDOMNodeId });
           }
-        }
-        const { key, code, keyCode, modifiers } = parseCdpKeyChord(chord);
-        await ctx.sendCdp(handle, "Input.dispatchKeyEvent", {
-          type: "keyDown",
-          key,
-          code,
-          windowsVirtualKeyCode: keyCode,
-          nativeVirtualKeyCode: keyCode,
-          modifiers,
-        });
-        await ctx.sendCdp(handle, "Input.dispatchKeyEvent", {
-          type: "keyUp",
-          key,
-          code,
-          windowsVirtualKeyCode: keyCode,
-          nativeVirtualKeyCode: keyCode,
-          modifiers,
-        });
-        await adaptiveSettle(opts.settleMs);
-        return { pressed: chord };
-      },
+          await ctx.sendCdp(handle, "Input.insertText", { text });
+          return { typed: text.length };
+        }),
+
+      pressKey: async (ref: string | null, chord: string, opts: { settleMs?: number } = {}) =>
+        tracked("ax.pressKey", chord, async () => {
+          assertWritable();
+          if (ref) {
+            const target = handle.refs.get(ref);
+            if (target?.backendDOMNodeId) {
+              await ctx.sendCdp(handle, "DOM.focus", { backendNodeId: target.backendDOMNodeId });
+            }
+          }
+          const { key, code, keyCode, modifiers } = parseCdpKeyChord(chord);
+          await ctx.sendCdp(handle, "Input.dispatchKeyEvent", {
+            type: "keyDown",
+            key,
+            code,
+            windowsVirtualKeyCode: keyCode,
+            nativeVirtualKeyCode: keyCode,
+            modifiers,
+          });
+          await ctx.sendCdp(handle, "Input.dispatchKeyEvent", {
+            type: "keyUp",
+            key,
+            code,
+            windowsVirtualKeyCode: keyCode,
+            nativeVirtualKeyCode: keyCode,
+            modifiers,
+          });
+          await adaptiveSettle(opts.settleMs);
+          return { pressed: chord };
+        }),
 
       scroll: async (
         target: string | [number, number],

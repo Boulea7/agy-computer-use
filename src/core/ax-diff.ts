@@ -217,6 +217,48 @@ export function pruneAXTree(node: NormalizedAXNode, depth = 0): NormalizedAXNode
   return [{ ...node, children: prunedChildren }];
 }
 
+const INTERACTIVE_ROLES = new Set([
+  "button",
+  "link",
+  "textbox",
+  "searchbox",
+  "textarea",
+  "textfield",
+  "searchfield",
+  "checkbox",
+  "radio",
+  "radiobutton",
+  "combobox",
+  "listbox",
+  "option",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "tab",
+  "switch",
+  "slider",
+  "spinbutton",
+  "popupbutton",
+  "incrementor",
+]);
+
+function pruneInteractiveOnly(node: NormalizedAXNode, depth = 0): NormalizedAXNode | null {
+  const keptChildren = node.children
+    .map((c) => pruneInteractiveOnly(c, depth + 1))
+    .filter((c): c is NormalizedAXNode => c !== null);
+
+  const roleLower = node.role.toLowerCase();
+  const isInteractive =
+    INTERACTIVE_ROLES.has(roleLower) ||
+    node.actions.length > 0 ||
+    Boolean(node.focused);
+
+  if (depth === 0 || isInteractive || keptChildren.length > 0) {
+    return { ...node, children: keptChildren };
+  }
+  return null;
+}
+
 function filterTreeByQuery(node: NormalizedAXNode, queryLower: string): NormalizedAXNode | null {
   const hay = [node.role, node.name ?? "", node.value ?? "", node.description ?? "", node.identifier ?? ""]
     .join(" ")
@@ -288,17 +330,22 @@ export class AXDiffStore {
     root: NormalizedAXNode;
     disableDiff?: boolean;
     query?: string;
+    interactiveOnly?: boolean;
   }): FormattedAXTree {
     const prunedRoot = pruneAXTree(options.root, 0)[0] ?? options.root;
+    const interactiveRoot = options.interactiveOnly
+      ? pruneInteractiveOnly(prunedRoot, 0) ?? { ...prunedRoot, children: [] }
+      : prunedRoot;
     const isQuery = Boolean(options.query?.trim());
     const effectiveRoot = isQuery
-      ? filterTreeByQuery(prunedRoot, options.query!.trim().toLowerCase()) ?? {
-          ...prunedRoot,
+      ? filterTreeByQuery(interactiveRoot, options.query!.trim().toLowerCase()) ?? {
+          ...interactiveRoot,
           children: [],
         }
-      : prunedRoot;
+      : interactiveRoot;
 
-    const prev = this.history.get(options.targetKey);
+    const historyKey = options.interactiveOnly ? `${options.targetKey}:i` : options.targetKey;
+    const prev = this.history.get(historyKey);
     const canRecycleRefs = Boolean(prev && !options.disableDiff && !isQuery && prev.nextRefNum <= 5000);
 
     const refs = new Map<string, RefTarget>();
@@ -362,7 +409,7 @@ export class AXDiffStore {
     const shouldDiff = Boolean(prev && !options.disableDiff && !isQuery);
 
     if (!isQuery) {
-      this.history.set(options.targetKey, {
+      this.history.set(historyKey, {
         snapshotId: options.snapshotId,
         lines,
         keyToRef: nextKeyToRef,
@@ -408,6 +455,7 @@ export class AXDiffStore {
   clear(targetKey?: string): void {
     if (targetKey) {
       this.history.delete(targetKey);
+      this.history.delete(`${targetKey}:i`);
     } else {
       this.history.clear();
     }

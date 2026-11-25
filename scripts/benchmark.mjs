@@ -217,10 +217,19 @@ async function main() {
     createdShots.push(webShot.filepath);
     const webShotBytes = Buffer.from(webShot.base64, "base64").length;
 
-    // Compact Pruned AX Snapshot
+    // Compact Pruned AX Snapshot (full + interactiveOnly)
     const tAx1 = performance.now();
     const ax1 = await tab.ax.snapshot({ disableDiff: true });
     const ax1Ms = performance.now() - tAx1;
+
+    const tAxInt = performance.now();
+    const axInt = await tab.ax.snapshot({ disableDiff: true, interactiveOnly: true });
+    const axIntMs = performance.now() - tAxInt;
+
+    // Semantic find()
+    const tFind = performance.now();
+    const findHits = await tab.find("Refresh Status", { interactiveOnly: true });
+    const findMs = performance.now() - tFind;
 
     // Mutate one badge, then measure Incremental AX Diff
     await tab.getByRole("button", { name: "Refresh Status" }).click();
@@ -278,6 +287,17 @@ async function main() {
           chars: ax1.text.length,
           estTokens: estTokens(ax1.text.length),
           reductionVsRawPct: Number(((1 - ax1.text.length / rawAxChars) * 100).toFixed(1)),
+        },
+        interactiveOnlyAx: {
+          ms: Number(axIntMs.toFixed(1)),
+          chars: axInt.text.length,
+          estTokens: estTokens(axInt.text.length),
+          reductionVsRawPct: Number(((1 - axInt.text.length / rawAxChars) * 100).toFixed(1)),
+          reductionVsCompactPct: Number(((1 - axInt.text.length / ax1.text.length) * 100).toFixed(1)),
+        },
+        semanticFind: {
+          ms: Number(findMs.toFixed(1)),
+          hits: findHits.length,
         },
         incrementalAxDiff: {
           ms: Number(ax2Ms.toFixed(1)),

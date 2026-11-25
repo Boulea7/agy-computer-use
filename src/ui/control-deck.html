@@ -37,9 +37,7 @@
       --err-fg: #b91c1c;
     }
 
-    * {
-      box-sizing: border-box;
-    }
+    * { box-sizing: border-box; }
 
     body {
       margin: 0;
@@ -55,7 +53,7 @@
       display: flex;
       flex-direction: column;
       gap: 12px;
-      max-width: 960px;
+      max-width: 980px;
       margin: 0 auto;
     }
 
@@ -67,30 +65,10 @@
       flex-wrap: wrap;
     }
 
-    .title-group {
-      display: flex;
-      align-items: baseline;
-      gap: 8px;
-    }
-
-    .title {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-    }
-
-    .ver {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--fg-secondary);
-    }
-
-    .actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
+    .title-group { display: flex; align-items: baseline; gap: 8px; }
+    .title { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+    .ver { font-family: var(--font-mono); font-size: 11px; color: var(--fg-secondary); }
+    .actions, .filters { display: flex; flex-wrap: wrap; gap: 6px; }
 
     button {
       appearance: none;
@@ -106,19 +84,10 @@
       transition: background 120ms ease, border-color 120ms ease;
     }
 
-    button:hover:not(:disabled) {
-      background: var(--bg-tertiary);
-      border-color: var(--accent);
-    }
-
-    button:disabled {
-      opacity: 0.5;
-      cursor: wait;
-    }
-
-    button.primary {
-      border-color: var(--accent);
-    }
+    button:hover:not(:disabled) { background: var(--bg-tertiary); border-color: var(--accent); }
+    button:disabled { opacity: 0.5; cursor: wait; }
+    button.primary, button.active-filter { border-color: var(--accent); }
+    button.filter-btn { padding: 2px 8px; font-size: 11px; border-radius: 999px; }
 
     .banner {
       padding: 8px 10px;
@@ -131,6 +100,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      word-break: break-word;
     }
 
     .banner.error {
@@ -141,7 +111,7 @@
 
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 10px;
     }
 
@@ -165,13 +135,11 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
     }
 
-    .pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; }
 
     .pill {
       display: inline-flex;
@@ -186,55 +154,26 @@
       font-family: var(--font-mono);
     }
 
-    .pill.ok {
-      background: var(--ok-bg);
-      color: var(--ok-fg);
-    }
+    .pill.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .pill.warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .pill.err { background: var(--err-bg); color: var(--err-fg); }
 
-    .pill.warn {
-      background: var(--warn-bg);
-      color: var(--warn-fg);
-    }
-
-    .pill.err {
-      background: var(--err-bg);
-      color: var(--err-fg);
-    }
-
-    .kv-list {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      font-size: 12px;
-    }
-
-    .kv-row {
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .kv-label {
-      color: var(--fg-secondary);
-    }
-
-    .kv-val {
-      font-family: var(--font-mono);
-      text-align: right;
-      word-break: break-word;
-    }
+    .kv-list { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+    .kv-row { display: flex; justify-content: space-between; gap: 8px; }
+    .kv-label { color: var(--fg-secondary); }
+    .kv-val { font-family: var(--font-mono); text-align: right; word-break: break-word; }
 
     .timeline {
       display: flex;
       flex-direction: column;
       gap: 4px;
-      max-height: 240px;
+      max-height: 250px;
       overflow-y: auto;
     }
 
     .audit-row {
       display: grid;
-      grid-template-columns: 62px 92px 1fr 48px 52px;
+      grid-template-columns: 62px 110px 1fr 46px 54px;
       gap: 8px;
       align-items: center;
       padding: 5px 8px;
@@ -252,11 +191,7 @@
       color: var(--fg-secondary);
     }
 
-    .empty {
-      color: var(--fg-secondary);
-      font-size: 12px;
-      font-style: italic;
-    }
+    .empty { color: var(--fg-secondary); font-size: 12px; font-style: italic; }
   </style>
 </head>
 <body>
@@ -264,13 +199,15 @@
     <header class="header">
       <div class="title-group">
         <h1 class="title">AGY CUA Control Deck</h1>
-        <span id="deck-version" class="ver">v0.6.0</span>
+        <span id="deck-version" class="ver">v0.7.0</span>
       </div>
       <div class="actions">
         <button id="btn-refresh" class="primary" type="button" data-action="refresh">Refresh</button>
+        <button id="btn-toggle-guard" type="button" data-action="toggle_takeover_guard">Toggle Guard</button>
+        <button id="btn-export-trace" type="button" data-action="export_trace">Export Trace</button>
         <button id="btn-hide-hud" type="button" data-action="hide_hud">Hide HUD</button>
         <button id="btn-clear-abort" type="button" data-action="clear_abort">Clear Abort</button>
-        <button id="btn-release-tabs" type="button" data-action="release_tabs">Release Chrome Tabs</button>
+        <button id="btn-release-tabs" type="button" data-action="release_tabs">Release Tabs</button>
       </div>
     </header>
 
@@ -290,6 +227,12 @@
       </article>
 
       <article class="card">
+        <h2 class="card-title">Safety &amp; Guardrails <span id="trace-summary" class="ver"></span></h2>
+        <div id="safety-pills" class="pills"></div>
+        <div id="safety-kv" class="kv-list"></div>
+      </article>
+
+      <article class="card">
         <h2 class="card-title">REPL &amp; Telemetry <span id="audit-summary" class="ver"></span></h2>
         <div id="repl-bindings" class="pills"></div>
         <div id="audit-stats" class="kv-list"></div>
@@ -297,7 +240,16 @@
     </section>
 
     <section class="card">
-      <h2 class="card-title">Recent Action Audit <span id="audit-count" class="ver">0</span></h2>
+      <div class="card-title">
+        <span>Recent Action Audit <span id="audit-count" class="ver">0</span></span>
+        <div class="filters">
+          <button type="button" class="filter-btn active-filter" data-audit-filter="all">All</button>
+          <button type="button" class="filter-btn" data-audit-filter="desktop">Desktop</button>
+          <button type="button" class="filter-btn" data-audit-filter="chrome">Chrome</button>
+          <button type="button" class="filter-btn" data-audit-filter="system">System</button>
+          <button type="button" class="filter-btn" data-audit-filter="errors">Errors</button>
+        </div>
+      </div>
       <div id="audit-timeline" class="timeline">
         <div class="empty">No recorded actions yet.</div>
       </div>

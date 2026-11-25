@@ -61,6 +61,8 @@ struct PermissionStatus: Codable {
     let screenRecording: Bool
     let executablePath: String
     let osVersion: String
+    let aborted: Bool
+    let guardTakeover: Bool
 }
 
 struct RawAXNode: Codable {

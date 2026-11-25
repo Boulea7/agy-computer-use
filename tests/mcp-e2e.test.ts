@@ -30,6 +30,7 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
     env: {
       ...process.env,
       AGY_CUA_CONFIG_DIR: tmpDir,
+      AGY_CUA_CACHE_DIR: tmpDir,
       AGY_CUA_RELAY_PORT: "0",
       AGY_CUA_BRIDGE_PATH: bridge,
       AGY_CUA_DISABLE_HUD: "1",
@@ -64,19 +65,26 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
     const statusText = getFirstText(statusRes);
     const statusJson = JSON.parse(statusText) as {
       version: string;
-      desktop: { axTrusted: boolean; osVersion: string };
+      desktop: { axTrusted: boolean; osVersion: string; guardTakeover?: boolean };
       displays: Array<{ id: number; width: number; height: number }>;
       chrome: { backend: string };
+      safety: {
+        policy: { defaultBlockedAppCount: number };
+        loopGuard: { maxActionsPerExec: number };
+        traceStats: { totalSteps: number };
+      };
     };
-    assert.equal(statusJson.version, "0.6.0");
+    assert.equal(statusJson.version, "0.7.0");
     assert.equal(typeof statusJson.desktop.axTrusted, "boolean");
+    assert.equal(typeof statusJson.desktop.guardTakeover, "boolean");
     assert.ok(statusJson.desktop.osVersion.length > 0);
     assert.ok(Array.isArray(statusJson.displays));
+    assert.equal(statusJson.safety.loopGuard.maxActionsPerExec, 120);
 
     const structuredStatus = (statusRes as { structuredContent?: { version?: string } }).structuredContent;
-    assert.equal(structuredStatus?.version, "0.6.0");
+    assert.equal(structuredStatus?.version, "0.7.0");
 
-    // Live Swift bridge execution + abort flag + multi-display + OCR + REPL persistence across turns.
+    // Live Swift bridge execution + abort flag + multi-display + OCR + trace stats + REPL persistence across turns.
     const exec1 = await client.callTool({
       name: "cua_exec",
       arguments: {
@@ -108,6 +116,7 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
             }
           }
           const deskHist = desktop.history(10);
+          const trStats = trace.stats();
           ({
             axTrusted: st.axTrusted,
             aborted: abortCheck.aborted,
@@ -118,6 +127,7 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
             ocrItems,
             ocrElapsedMs,
             deskHistoryLen: deskHist.length,
+            traceSteps: trStats.totalSteps,
             titledWindows: wins.filter((w) => w.title && w.title.length > 0).length
           })
         `,
@@ -128,15 +138,36 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
     assert.match(text1, /"aborted": false/);
     assert.match(text1, /"displayCount": \d+/);
 
-    const deckRefreshRes = await client.callTool({
+    const deckToggleOn = await client.callTool({
       name: "cua_deck_action",
-      arguments: { action: "refresh" },
+      arguments: { action: "toggle_takeover_guard" },
     });
-    const deckStructured = (deckRefreshRes as {
-      structuredContent?: { actionHistory?: Array<{ action: string }> };
+    const toggleOnStructured = (deckToggleOn as {
+      structuredContent?: { desktop?: { guardTakeover?: boolean } };
     }).structuredContent;
+    assert.equal(toggleOnStructured?.desktop?.guardTakeover, true);
+
+    const deckToggleOff = await client.callTool({
+      name: "cua_deck_action",
+      arguments: { action: "toggle_takeover_guard" },
+    });
+    const toggleOffStructured = (deckToggleOff as {
+      structuredContent?: { desktop?: { guardTakeover?: boolean } };
+    }).structuredContent;
+    assert.equal(toggleOffStructured?.desktop?.guardTakeover, false);
+
+    const deckExport = await client.callTool({
+      name: "cua_deck_action",
+      arguments: { action: "export_trace" },
+    });
+    const exportStructured = (deckExport as {
+      structuredContent?: { exportedTrace?: { filepath: string; steps: number }; actionHistory?: Array<{ action: string }> };
+    }).structuredContent;
+    assert.ok(exportStructured?.exportedTrace?.filepath);
+    assert.ok(fs.existsSync(exportStructured.exportedTrace.filepath));
+    assert.match(fs.readFileSync(exportStructured.exportedTrace.filepath, "utf8"), /AGY CUA Trace Replay Report/);
     assert.ok(
-      (deckStructured?.actionHistory?.length ?? 0) >= 2,
+      (exportStructured?.actionHistory?.length ?? 0) >= 2,
       "Expected actionHistory entries after cua_exec and cua_deck_action"
     );
 

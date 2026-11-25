@@ -83,7 +83,8 @@ enum OCREngine {
         region: RectInfo? = nil,
         button: String = "left",
         count: Int = 1,
-        key: String? = nil
+        key: String? = nil,
+        restoreCursor: Bool = false
     ) async throws -> [String: Any] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -117,7 +118,15 @@ enum OCREngine {
         let cx = chosen.bounds.x + chosen.bounds.width / 2.0
         let cy = chosen.bounds.y + chosen.bounds.height / 2.0
 
-        try InputEngine.click(windowId: windowId, x: cx, y: cy, button: button, count: count, key: key)
+        try InputEngine.click(
+            windowId: windowId,
+            x: cx,
+            y: cy,
+            button: button,
+            count: count,
+            key: key,
+            restoreCursor: restoreCursor
+        )
         return [
             "method": "vision_ocr_click",
             "matchedText": chosen.text,

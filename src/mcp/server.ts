@@ -4,8 +4,11 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { ActionLog } from "../core/action-log.js";
+import { getPolicySummary } from "../core/app-policy.js";
 import { AXDiffStore } from "../core/ax-diff.js";
+import { LoopGuard } from "../core/loop-guard.js";
 import { PersistentRepl } from "../core/repl.js";
+import { TraceRecorder } from "../core/trace-recorder.js";
 import { DirectCdpClient } from "../chrome/cdp-client.js";
 import { loadOrCreatePairingConfig, type PairingConfig } from "../chrome/pairing.js";
 import { ChromeRelayServer } from "../chrome/relay-server.js";
@@ -42,28 +45,27 @@ function readControlDeckHtml(): string {
   ].join("");
 }
 
-const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.6):
+const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.7):
 
 1. macOS Native Apps (desktop.*):
-   - await desktop.status()
+   - await desktop.status()    // includes aborted + guardTakeover flags
    - await desktop.listDisplays()
-   - await desktop.listApps()
-   - await desktop.listWindows()
+   - await desktop.listApps() / await desktop.listWindows()
    - await desktop.launchApp("Calculator" | "com.apple.calculator")
    - await desktop.activateWindow(windowId)
    - await desktop.setWindowFrame({ windowId, x, y, width, height })
    - await desktop.minimizeWindow(windowId)
-   - await desktop.getWindowState({ windowId, includeText: true, includeScreenshot: false, annotate: false, disableDiff: false, query })
+   - await desktop.getWindowState({ windowId, includeText: true, includeScreenshot: false, annotate: false, disableDiff: false, interactiveOnly: false, query })
    - await desktop.listMenus({ windowId, pid, maxDepth })
    - await desktop.clickMenu({ windowId, pid, path: ["File", "New Window"] })
    - await desktop.waitFor({ windowId, query: "Save", timeoutMs: 10000 })
-   - await desktop.click({ windowId, ref: "e3" } | { windowId, x, y, button, count, key })
+   - await desktop.click({ windowId, ref: "e3" } | { windowId, x, y, button, count, key, restoreCursor: false }) // ref auto-heals once if stale
    - await desktop.ocr({ windowId, displayId, region, query, level: "fast" | "accurate" })
-   - await desktop.clickText({ windowId, displayId, text: "Save", exact: false, index: 0, level: "fast" })
+   - await desktop.clickText({ windowId, displayId, text: "Save", exact: false, index: 0, level: "fast", restoreCursor: false })
    - await desktop.setValue({ windowId, ref: "e4", value: "text" })
    - await desktop.typeText({ windowId, text, ref })
    - await desktop.pressKey({ windowId, key: "super+c" | "Return" | "Tab", background: false })
-   - await desktop.scroll({ windowId, ref, deltaY: 300 })
+   - await desktop.scroll({ windowId, ref, deltaY: 300, restoreCursor: false })
    - await desktop.drag({ windowId, fromX, fromY, toX, toY })
    - await desktop.performAction({ windowId, ref, action: "Raise" | "Expand" })
    - await desktop.screenshot({ windowId, displayId, annotate: true })
@@ -76,14 +78,16 @@ const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.6):
 2. Real Chrome Tabs (chrome.*):
    - await chrome.status() / await chrome.history(20)
    - const tabs = await chrome.user.openTabs()
-   - const tab = await chrome.user.claimTab(tabs[0])   // fail-closed exact {tabId, url, title}
-   - const tab = await chrome.tabs.new("https://example.com")
-   - await tab.ax.snapshot({ disableDiff: false, query, includeScreenshot: false, annotate: false })
-   - await tab.ax.write("state" | "screenshot" | "both", { disableDiff, query, annotate })
+   - const tab = await chrome.user.claimTab(tabs[0])   // fail-closed + domain policy checked
+   - const tab = await chrome.tabs.new("https://example.com", { active: true })
+   - await tab.ax.snapshot({ disableDiff: false, interactiveOnly: false, query, includeScreenshot: false, annotate: false })
+   - await tab.ax.write("state" | "screenshot" | "both", { disableDiff, interactiveOnly, query, annotate })
    - await tab.ax.click("e5") // auto-heals once if DOM node replaced with identical role+name
    - await tab.ax.setValue("e6", "hello") / typeText("e6", "hello") / pressKey(null, "Return") / scroll("e1", "down", 400)
    - tab.locator(css) / getByRole(role, { name }) / getByText(text) / getByLabel(label) / getByPlaceholder(text) / getByTestId(id)
-     -> .first() / .nth(i) / .count() / .textContent() / .fill(v) / .click() / .check() / .uncheck() / .hover() / .screenshot() / .waitFor()
+     -> .first() / .nth(i) / .count() / .textContent() / .fill(v) / .click({ force }) / .check() / .uncheck() / .hover() / .screenshot() / .waitFor()
+   - await tab.find("Submit", { interactiveOnly: true, limit: 15 })
+   - await tab.setViewport({ width: 390, height: 844, mobile: true } | { reset: true })
    - await tab.waitFor({ text, selector, url, timeoutMs })
    - await tab.content({ maxChars: 16000 })
    - await tab.extract({ maxTables, maxRows, maxLinks })
@@ -98,14 +102,16 @@ const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.6):
    - await tab.zoom({ x, y, width, height })
    - await tab.eval("document.title") / await tab.logs() / await tab.release()
 
-3. Helpers:
+3. Helpers & Session Trace Replay (trace.*):
    - await sleep(ms)
    - emitText(val), emitImage(shot)
+   - trace.stats(), trace.clear(), trace.exportHtml(customPath?)
 `;
 
 const MCP_INSTRUCTIONS = `AGY Computer Use (agy_cua) provides a persistent JavaScript REPL (cua_exec) with:
-- desktop.*: macOS native apps (AX trees, window titles, multi-display, Vision OCR + clickText, window framing, menu bar listMenus/clickMenu, CGEvent + optional postToPid background keys, ScreenCaptureKit + SoM + 2x zoom, floating HUD + Esc/human takeover guard, sensitive-app policy).
-- chrome.*: Real Chrome via AGY Chrome Bridge MV3 extension or CDP fallback (fail-closed claimTab, Playwright-style locators, stale-ref self-healing, extract(), selectOption(), WebMCP discover/call, waitFor, Markdown content(), setInputFiles, frames/evalInFrame, redacted network(), JS dialogs, SoM, 2x zoom).
+- desktop.*: macOS native apps (AX trees w/ interactiveOnly & stale-ref self-healing, Vision OCR + clickText, multi-display, window framing, menu bar, CGEvent w/ restoreCursor + postToPid, ScreenCaptureKit + SoM + 2x zoom, floating HUD + click ripple + Esc/human takeover guard, sensitive-app policy).
+- chrome.*: Real Chrome via AGY Chrome Bridge MV3 extension or CDP fallback (fail-closed claimTab + domain read/write policies, Playwright-style locators w/ occlusion detection, semantic tab.find(), viewport emulation, hidden-injection filtering, extract(), selectOption(), WebMCP discover/call, waitFor, Markdown content(), setInputFiles, frames/evalInFrame, redacted network(), JS dialogs, SoM, 2x zoom).
+- Security & Diagnostics: Prompt-injection warnings, LoopGuard runaway loop circuit-breaker, unified ActionLog, offline HTML TraceRecorder (trace.exportHtml), and AntiGravity Control Deck MCP App (cua_status).
 Batch inspect -> act -> wait -> AX diff sequences inside a single cua_exec call rather than issuing one tool call per click.`;
 
 export interface CuaRuntime {
@@ -115,6 +121,8 @@ export interface CuaRuntime {
   desktopClient: MacOSBridgeClient;
   chromeClient: ChromeBrowserClient;
   actionLog: ActionLog;
+  loopGuard: LoopGuard;
+  traceRecorder: TraceRecorder;
   repl: PersistentRepl;
   endTurn: (releaseTabs?: boolean) => Promise<void>;
   dispose: () => Promise<void>;
@@ -135,6 +143,20 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
   const cdp = new DirectCdpClient();
   const axDiff = new AXDiffStore();
   const actionLog = new ActionLog();
+  const loopGuard = new LoopGuard();
+  const traceRecorder = new TraceRecorder();
+  let injectionAlertsCount = 0;
+
+  const onInjectionWarning = (msg: string) => {
+    injectionAlertsCount += 1;
+    actionLog.record({
+      surface: "system",
+      action: "injection_guard",
+      ok: true,
+      elapsedMs: 0,
+      detail: msg,
+    });
+  };
 
   let turnCapturedImages: ImageOutput[] = [];
   const collectImage = (img: ImageOutput) => {
@@ -148,12 +170,33 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     }
   };
 
-  const desktopClient = new MacOSBridgeClient(axDiff, collectImage, actionLog);
-  const chromeClient = new ChromeBrowserClient(relay, cdp, axDiff, collectImage, actionLog);
+  const desktopClient = new MacOSBridgeClient(
+    axDiff,
+    collectImage,
+    actionLog,
+    loopGuard,
+    traceRecorder,
+    onInjectionWarning
+  );
+  const chromeClient = new ChromeBrowserClient(
+    relay,
+    cdp,
+    axDiff,
+    collectImage,
+    actionLog,
+    loopGuard,
+    traceRecorder,
+    onInjectionWarning
+  );
 
   const repl = new PersistentRepl({
     desktop: desktopClient.createReplApi(),
     chrome: chromeClient.createReplApi(),
+    trace: {
+      stats: () => traceRecorder.stats(),
+      clear: () => traceRecorder.clear(),
+      exportHtml: (outPath?: string) => traceRecorder.exportHtml(outPath),
+    },
     help: () => REPL_HELP_TEXT,
   });
 
@@ -172,20 +215,26 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     ]);
 
     return {
-      version: "0.6.0",
+      version: "0.7.0",
       desktop: desktopStatus,
       displays,
       chrome: chromeStatus,
       replBindings: repl.getBindingsSummary(),
-      actionHistory: actionLog.list({ limit: 25 }),
+      actionHistory: actionLog.list({ limit: 30 }),
       actionStats: actionLog.stats(),
+      safety: {
+        policy: getPolicySummary(),
+        loopGuard: loopGuard.getStats(),
+        injectionAlertsCount,
+        traceStats: traceRecorder.stats(),
+      },
     };
   };
 
   const server = new McpServer(
     {
       name: "agy-computer-use",
-      version: "0.6.0",
+      version: "0.7.0",
     },
     {
       instructions: MCP_INSTRUCTIONS,
@@ -197,7 +246,7 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     CONTROL_DECK_URI,
     {
       title: "AGY CUA Control Deck",
-      description: "Live macOS Desktop, Display, Chrome Relay, and Action Audit Deck UI.",
+      description: "Live macOS Desktop, Display, Safety Guardrails, Chrome Relay, and Trace Replay Deck UI.",
       mimeType: MCP_APP_MIME_TYPE,
       _meta: { ui: { prefersBorder: false } },
     },
@@ -236,6 +285,7 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     },
     async ({ code, timeoutMs, autoEmitLastScreenshot }) => {
       turnCapturedImages = [];
+      loopGuard.beginExec();
       const started = Date.now();
       try {
         const res = await repl.execute(code, timeoutMs ?? 30_000, autoEmitLastScreenshot ?? true);
@@ -251,6 +301,28 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
           }
         }
 
+        if (mergedImages.length > 0) {
+          traceRecorder.attachLatestScreenshot(mergedImages[mergedImages.length - 1]);
+        }
+
+        const warnings = loopGuard.consumeTurnWarnings();
+        for (const w of warnings) {
+          actionLog.record({
+            surface: "system",
+            action: "loop_guard",
+            ok: true,
+            elapsedMs: 0,
+            detail: w,
+          });
+          traceRecorder.recordStep({
+            surface: "system",
+            action: "loop_guard",
+            ok: true,
+            elapsedMs: 0,
+            warning: w,
+          });
+        }
+
         actionLog.record({
           surface: "system",
           action: "cua_exec",
@@ -260,10 +332,15 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
           detail: `images=${mergedImages.length}`,
         });
 
+        const textWithWarnings =
+          warnings.length > 0
+            ? `${res.text}\n\n[LoopGuard Warning: ${warnings.join(" | ")}]`
+            : res.text;
+
         const content: Array<
           | { type: "text"; text: string }
           | { type: "image"; data: string; mimeType: string }
-        > = [{ type: "text", text: res.text }];
+        > = [{ type: "text", text: textWithWarnings }];
 
         if (autoEmitLastScreenshot !== false) {
           for (const img of mergedImages) {
@@ -277,20 +354,28 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
 
         return { content };
       } catch (err) {
+        const msg = (err as Error).message;
         actionLog.record({
           surface: "system",
           action: "cua_exec",
           target: `timeout=${timeoutMs ?? 30_000}ms`,
           ok: false,
           elapsedMs: Date.now() - started,
-          detail: (err as Error).message,
+          detail: msg,
+        });
+        traceRecorder.recordStep({
+          surface: "system",
+          action: "cua_exec",
+          ok: false,
+          elapsedMs: Date.now() - started,
+          detail: msg,
         });
         return {
           isError: true,
           content: [
             {
               type: "text",
-              text: `REPL Error: ${(err as Error).message}`,
+              text: `REPL Error: ${msg}`,
             },
           ],
         };
@@ -304,7 +389,7 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     "cua_reset",
     {
       title: "Reset CUA REPL & AX Diff Cache",
-      description: "Reset persistent REPL variables and AX diff caches.",
+      description: "Reset persistent REPL variables, loop counters, and AX diff caches.",
       inputSchema: {
         keepChromeClaims: z
           .boolean()
@@ -317,6 +402,7 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
       repl.reset();
       desktopClient.clearCaches();
       axDiff.clear();
+      loopGuard.reset();
       if (keepChromeClaims === false) {
         await endTurn(true);
       }
@@ -346,7 +432,7 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     {
       title: "Inspect Computer Use & Chrome Bridge Status",
       description:
-        "Check macOS TCC Accessibility & Screen Recording permissions, Swift bridge health, Chrome extension/CDP connectivity, displays, and active REPL bindings.",
+        "Check macOS TCC permissions, displays, safety guardrails, Chrome connectivity, REPL bindings, and interactive Control Deck status.",
       inputSchema: {},
       _meta: {
         ui: { resourceUri: CONTROL_DECK_URI },
@@ -370,7 +456,14 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
       title: "Control Deck Action",
       description: "Interactive action handler invoked from the AGY CUA Control Deck MCP App.",
       inputSchema: {
-        action: z.enum(["refresh", "hide_hud", "clear_abort", "release_tabs"]),
+        action: z.enum([
+          "refresh",
+          "hide_hud",
+          "clear_abort",
+          "release_tabs",
+          "toggle_takeover_guard",
+          "export_trace",
+        ]),
       },
       _meta: {
         ui: { visibility: ["app"] },
@@ -378,20 +471,35 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     },
     async ({ action }) => {
       const started = Date.now();
+      let exportedTrace: ReturnType<TraceRecorder["exportHtml"]> | undefined;
+
       if (action === "hide_hud") {
         await desktopClient.call("hud_hide").catch(() => {});
       } else if (action === "clear_abort") {
         await desktopClient.call("clear_abort").catch(() => {});
       } else if (action === "release_tabs") {
         await endTurn(true);
+      } else if (action === "toggle_takeover_guard") {
+        const cur = await desktopClient
+          .call<{ guardTakeover?: boolean }>("status")
+          .catch(() => ({ guardTakeover: false }));
+        await desktopClient
+          .call("set_guard_takeover", { enabled: !Boolean(cur.guardTakeover) })
+          .catch(() => {});
+      } else if (action === "export_trace") {
+        exportedTrace = traceRecorder.exportHtml();
       }
+
       actionLog.record({
         surface: "system",
         action: `deck:${action}`,
+        target: exportedTrace?.filepath,
         ok: true,
         elapsedMs: Date.now() - started,
       });
-      const payload = await buildStatusPayload();
+
+      const basePayload = await buildStatusPayload();
+      const payload = exportedTrace ? { ...basePayload, exportedTrace } : basePayload;
       return {
         content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
         structuredContent: payload,
@@ -443,6 +551,8 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     desktopClient,
     chromeClient,
     actionLog,
+    loopGuard,
+    traceRecorder,
     repl,
     endTurn,
     dispose,

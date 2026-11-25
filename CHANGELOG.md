@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-11-26
+
+### Added & Improved
+- **Layered Security: Indirect Prompt-Injection Guard, Domain Policies & LoopGuard** (`src/core/injection-guard.ts`, `src/core/app-policy.ts`, `src/core/loop-guard.ts`):
+  - Filtered hidden CSS/offscreen/`aria-hidden` prompt-injection traps from `tab.content()` and `tab.extract()` (`src/chrome/page-scripts.ts`), and added regex heuristics across web AX/Markdown/extract & macOS AX/OCR outputs (`[SECURITY WARNING: ...]`).
+  - Extended `~/.config/agy-computer-use/policy.json` with wildcard `allowDomains`, `denyDomains`, and `readOnlyDomains` enforced across navigation, `claimTab`, and mutating tab actions (`DOMAIN_BLOCKED` / `DOMAIN_READ_ONLY`).
+  - Added `LoopGuard` per-`cua_exec` action budget (`maxActionsPerExec = 120` -> `ACTION_BUDGET_EXCEEDED`), 3x repeated identical failure detection, and 3x unchanged UI-hash stall warnings after mutations.
+- **Standalone Offline HTML Trace Replay (`src/core/trace-recorder.ts` + `trace.*` REPL Builtin)**:
+  - Records up to 150 sanitized steps and 25 JPEG thumbnails (`0700` dir, `0600` files, pruned past 20 exports); exports single-file dark/light filterable HTML replay reports via `trace.exportHtml()` or Control Deck **Export Trace**.
+- **`interactiveOnly` AX Compression, Desktop Self-Healing & Background/Cursor Polish**:
+  - Added `interactiveOnly: true` to `AXDiffStore.format()`, `desktop.getWindowState()`, and `tab.ax.snapshot()`/`write()`, reducing the 40-row dashboard from `238,139` chars (~59.5k tokens) down to `4,062` chars (~1,016 tokens, **-98.3% vs raw CDP**, **-82.0% vs compact AX**).
+  - Added single-retry stale-ref self-healing (`role + name`) in `desktop.click()`, `restoreCursor?: boolean` cursor restoration in Swift `InputEngine` / `OCREngine`, and live `aborted` / `guardTakeover` flags in `desktop.status()`.
+- **Chrome Actionability & Ergonomics (`src/chrome/locators.ts`, `page-scripts.ts`, `tab-session.ts`, `background.js`)**:
+  - Added Shadow-DOM-piercing `elementFromPoint` hit-test occlusion detection in `TabLocator.click()` (probing 4 inset quadrants before raising actionable overlay errors, overridable via `{ force: true }`).
+  - Added `tab.find(query, opts)` (`1.7 ms` semantic search with relevance score + occlusion state), `tab.setViewport()` mobile/DPI emulation (`Emulation.setDeviceMetricsOverride`), and `{ active: false }` quiet background tab creation inside the `"AGY"` tab group.
+- **Upgraded Interactive Control Deck (`src/ui/`)**:
+  - Added **Safety & Guardrails** card (`Injection`, `Loop/Stall`, `Domains`, `Blocked apps`, `Trace shots`), client-side audit filters (`All`, `Desktop`, `Chrome`, `System`, `Errors`), and **Toggle Guard** / **Export Trace** buttons (`cua_deck_action`).
+- **Verification**: Expanded test suite to 27 tests (`tests/v07-guards-and-trace.test.ts` + updated `chrome-cdp-real.test.ts` & `mcp-e2e.test.ts`); all 27 tests passing.
+
 ## [0.6.0] - 2026-11-26
 
 ### Added & Improved

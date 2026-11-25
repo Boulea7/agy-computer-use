@@ -273,3 +273,24 @@ Google AntiGravity (Rules + Skill + Stop Hook + `cua-operator` Subagent)
 5. **AntiGravity 交互式 Control Deck MCP App（`src/ui/` -> `ui://agy-cua/control-deck.html`）**
    - 基于 `@modelcontextprotocol/ext-apps` + `esbuild` 构建零外链严格 CSP 单文件 HTML（661.6 KiB，`text/html;profile=mcp-app`），挂载于 `cua_status` 的 `aux_pane` 侧边栏入口与 `structuredContent`，提供实时权限状态、多显示器列表、Chrome 已认领标签、操作审计时间线及 `Refresh` / `Hide HUD` / `Clear Abort` / `Release Chrome Tabs` 一键交互控制。
 6. **v0.6.0 本机实测汇总**：22/22 测试全数通过；Apple Vision OCR 实时识别窗口 39 项文本仅耗时 **98.0 ms**；Chrome 40 行表格 `tab.extract()` 耗时 **1.0 ms**；macOS 首次 `getWindowState` **6.1 ms**；5 步批量 `cua_exec` REPL 单轮 **63.3 ms**。
+
+---
+
+## 十、v0.7 深度安全闭环、交互式可达性与离线轨迹回放
+
+针对社区长链路“防翻车”核心诉求（**间接提示注入、失控死循环烧额度、覆盖层盲点误点击、事后黑盒难排查**）及 `cua-driver` / `agent-browser` / `Midscene` / `Claude in Chrome` 的交互细节优势，`v0.7.0` 完成六项关键加强：
+
+1. **多层间接提示注入防护 + 域名读写策略（`src/core/injection-guard.ts`、`app-policy.ts`）**
+   - `tab.content()` 与 `tab.extract()` 在页面内直接剥离 `display:none` / `visibility:hidden` / `opacity:0` / `fontSize:0` / `aria-hidden` / 离屏隐藏文本陷阱；同时对 Web AX / Markdown / `extract` 与 macOS AX / Vision OCR 文本执行注入特征扫描，命中即附带 `[SECURITY WARNING: ...]` 并在 Control Deck 计数告警。
+   - `~/.config/agy-computer-use/policy.json` 扩展 `allowDomains` / `denyDomains` / `readOnlyDomains` 通配符策略（如仅允许读生产站点、禁止点击修改），在 `claimTab`、`newTab`、`goto` 与所有写操作强拦截。
+2. **LoopGuard 死循环熔断机制（`src/core/loop-guard.ts`）**
+   - 单次 `cua_exec` 强制动作预算上限（120 步 -> `ACTION_BUDGET_EXCEEDED`），并对连续 3 次同类失败或连续 3 次写操作后 UI AX 结构哈希无变化触发 `[LoopGuard Warning: ...]`，从运行时根治无限循环烧 Token 痛点。
+3. **离线单文件 HTML 可视化轨迹回放（`src/core/trace-recorder.ts` + `trace.*`）**
+   - 自动记录脱敏后的多端步骤、耗时比例条、告警信息与最多 25 张 JPEG 缩略图，通过 `trace.exportHtml()` 或 Control Deck 一键导出纯离线 HTML 审计报告（明暗主题切换 + Surface/Error 筛选，`0600` 权限持久化）。
+4. **`interactiveOnly` 首帧压缩 + `desktop.click` 自愈 + 光标/后台细节打磨**
+   - `AXDiffStore` 新增 `interactiveOnly: true`（与普通树独立维护基线并保持 Diff），实测 Chrome 40 行表格页面首帧从 `238,139 chars` 压降至 **`4,062 chars (~1,016 tokens)`**（较原始树缩减 **98.3%**、较常规精简树再降 **82.0%**）。
+   - Swift 原生 `InputEngine` / `OCREngine` 支持 `restoreCursor: true`（点/滚后将鼠标无感归位而不误触 `USER_INTERRUPTED`），`desktop.status()` 实时透出 `aborted` / `guardTakeover`，`desktop.click` 支持失效 ref 单次自愈，`chrome.tabs.new(url, { active: false })` 支持后台安静新建标签页。
+5. **Chrome 遮挡探测 + 语义 `tab.find()` + 移动视口仿真（`src/chrome/locators.ts`、`page-scripts.ts`、`tab-session.ts`）**
+   - `TabLocator.click()` 通过穿透 Shadow DOM 的 `elementFromPoint` 命中校验（中心点 + 4 象限探测）识别遮挡浮层，避免盲目点击透传，同时支持 `{ force: true }` 显式穿透。
+   - 新增 `tab.find()` 跨 Shadow DOM 语义排序搜索（实测 **`1.7 ms`**）与 `tab.setViewport()` CDP 响应式仿真。
+6. **v0.7.0 本机实测汇总**：27/27 测试全数通过；Apple Vision OCR 识别 43 个文本项耗时 **`90.6 ms`**；`interactiveOnly` 压缩后仅 **`4,062 chars`（`6.9 ms`）**；`tab.find()` **`1.7 ms`**；`tab.extract()` **`0.9 ms`**；5 步批量 REPL **`65.2 ms`**。

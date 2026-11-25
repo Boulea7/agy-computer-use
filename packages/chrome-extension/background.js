@@ -320,10 +320,11 @@ async function dispatchRpc(method, params) {
 
     case "newTab": {
       const targetUrl = typeof params.url === "string" && params.url ? params.url : "about:blank";
+      const active = params.active !== false;
       if (isBlockedUrl(targetUrl)) {
         throw Object.assign(new Error(`Blocked URL: ${targetUrl}`), { code: "BLOCKED_URL" });
       }
-      const created = await chrome.tabs.create({ url: targetUrl, active: true });
+      const created = await chrome.tabs.create({ url: targetUrl, active });
       if (typeof created.id !== "number") {
         throw new Error("Failed to create Chrome tab");
       }

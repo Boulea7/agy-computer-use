@@ -1,6 +1,9 @@
 import { ActionLog } from "../core/action-log.js";
+import { assertDomainAccess } from "../core/app-policy.js";
 import { AXDiffStore } from "../core/ax-diff.js";
+import { LoopGuard } from "../core/loop-guard.js";
 import { assertSafeBrowserUrl } from "../core/safety.js";
+import { TraceRecorder } from "../core/trace-recorder.js";
 import type { ChromeTabInfo, ImageOutput } from "../types.js";
 import { DirectCdpClient } from "./cdp-client.js";
 import { ChromeRelayServer } from "./relay-server.js";
@@ -17,7 +20,10 @@ export class ChromeBrowserClient {
     private readonly cdp: DirectCdpClient,
     private readonly axDiff: AXDiffStore,
     private readonly onImage?: (img: ImageOutput) => void,
-    private readonly actionLog?: ActionLog
+    private readonly actionLog?: ActionLog,
+    private readonly loopGuard?: LoopGuard,
+    private readonly traceRecorder?: TraceRecorder,
+    private readonly onInjectionWarning?: (msg: string) => void
   ) {
     this.relay.onEvent((event, data) => {
       if ((event === "tabDetached" || event === "tabClosed") && data && typeof data === "object") {
@@ -91,6 +97,9 @@ export class ChromeBrowserClient {
       axDiff: this.axDiff,
       onImage: this.onImage,
       actionLog: this.actionLog,
+      loopGuard: this.loopGuard,
+      traceRecorder: this.traceRecorder,
+      onInjectionWarning: this.onInjectionWarning,
       onRemoved: (tabKey) => this.removeClaimed(tabKey),
     });
   }
@@ -125,6 +134,7 @@ export class ChromeBrowserClient {
         throw new Error("claimTab requires exact { tabId, url, title } snapshot from chrome.user.openTabs().");
       }
       assertSafeBrowserUrl(tabSpec.url);
+      assertDomainAccess(tabSpec.url, "read");
 
       const mode = await this.resolveBackend();
       const liveTabs = await openTabs();
@@ -150,6 +160,7 @@ export class ChromeBrowserClient {
           mode: "extension",
           tabId: tabSpec.tabId,
           windowId: match.windowId,
+          currentUrl: match.url,
           refs: new Map(),
         };
         this.claimed.set(key, handle);
@@ -168,25 +179,31 @@ export class ChromeBrowserClient {
         tabId: tabSpec.tabId,
         cdpTargetId: targetId,
         windowId: 1,
+        currentUrl: match.url,
         refs: new Map(),
       };
       this.claimed.set(key, handle);
       return this.wrapTab(handle);
     };
 
-    const newTab = async (url = "about:blank") => {
+    const newTab = async (url = "about:blank", opts: { active?: boolean } = {}) => {
       if (url !== "about:blank") {
         assertSafeBrowserUrl(url);
+        assertDomainAccess(url, "read");
       }
       const mode = await this.resolveBackend();
       if (mode === "extension") {
-        const created = await this.relay.callExtension<ChromeTabInfo>("newTab", { url });
+        const created = await this.relay.callExtension<ChromeTabInfo>("newTab", {
+          url,
+          active: opts.active ?? true,
+        });
         const key = `ext:${created.tabId}`;
         const handle: ClaimedTabHandle = {
           tabKey: key,
           mode: "extension",
           tabId: created.tabId,
           windowId: created.windowId,
+          currentUrl: created.url || url,
           refs: new Map(),
         };
         this.claimed.set(key, handle);
@@ -205,6 +222,7 @@ export class ChromeBrowserClient {
         tabId: numId,
         cdpTargetId: target.id,
         windowId: 1,
+        currentUrl: url,
         refs: new Map(),
       };
       this.claimed.set(key, handle);

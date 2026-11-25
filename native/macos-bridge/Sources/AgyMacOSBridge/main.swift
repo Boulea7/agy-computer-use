@@ -245,7 +245,16 @@ struct AgyMacOSBridgeCLI {
             let button = params.string("button") ?? "left"
             let count = params.int("count") ?? 1
             let key = params.string("key")
-            try InputEngine.click(windowId: wid, x: x, y: y, button: button, count: count, key: key)
+            let restoreCursor = params.bool("restoreCursor") ?? false
+            try InputEngine.click(
+                windowId: wid,
+                x: x,
+                y: y,
+                button: button,
+                count: count,
+                key: key,
+                restoreCursor: restoreCursor
+            )
             return ["ok": true]
         case "move":
             guard let x = params.double("x"), let y = params.double("y") else {
@@ -268,7 +277,15 @@ struct AgyMacOSBridgeCLI {
             }
             let dx = params.int("deltaX") ?? 0
             let dy = params.int("deltaY") ?? 0
-            try InputEngine.scroll(windowId: params.int("windowId"), x: x, y: y, deltaX: dx, deltaY: dy)
+            let restoreCursor = params.bool("restoreCursor") ?? false
+            try InputEngine.scroll(
+                windowId: params.int("windowId"),
+                x: x,
+                y: y,
+                deltaX: dx,
+                deltaY: dy,
+                restoreCursor: restoreCursor
+            )
             return ["ok": true]
         case "type_text":
             guard let text = params.string("text") else {
@@ -366,6 +383,7 @@ struct AgyMacOSBridgeCLI {
             let button = params.string("button") ?? "left"
             let count = params.int("count") ?? 1
             let key = params.string("key")
+            let restoreCursor = params.bool("restoreCursor") ?? false
             var region: RectInfo?
             if let reg = params["region"]?.value as? [String: Any],
                let rx = (reg["x"] as? NSNumber)?.doubleValue,
@@ -384,7 +402,8 @@ struct AgyMacOSBridgeCLI {
                 region: region,
                 button: button,
                 count: count,
-                key: key
+                key: key,
+                restoreCursor: restoreCursor
             )
         case "clipboard_read":
             return ["text": InputEngine.clipboardRead()]

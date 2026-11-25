@@ -28,6 +28,8 @@ export interface PermissionStatus {
   screenRecording: boolean;
   executablePath: string;
   osVersion: string;
+  aborted?: boolean;
+  guardTakeover?: boolean;
 }
 
 export interface RawAXNode {

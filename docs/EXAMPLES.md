@@ -146,3 +146,22 @@ if (discovered.supported && discovered.tools.length > 0) {
 // Inspect sanitized desktop + Chrome action audit logs (also shown in CUA Control Deck UI)
 emitText({ desktopAudit: desktop.history(10), chromeAudit: chrome.history(10) });
 ```
+
+---
+
+## 9. Interactive-Only Pruning, Semantic Find, Viewport Emulation & Offline Trace Replay (`v0.7`)
+
+```js
+// First-turn interactive-only compression (strips static prose, preserves controls)
+const compact = await tab.ax.snapshot({ interactiveOnly: true });
+const hits = await tab.find("Save Draft", { interactiveOnly: true });
+
+// Responsive mobile viewport test & quiet cursor restoration on native click
+await tab.setViewport({ width: 390, height: 844, mobile: true });
+await desktop.click({ windowId: target.id, x: 240, y: 120, restoreCursor: true });
+await tab.setViewport({ reset: true });
+
+// Export self-contained offline HTML replay timeline with embedded thumbnails
+const replay = trace.exportHtml();
+emitText(replay);
+```

@@ -113,6 +113,7 @@ function formatReplValue(val: unknown): string {
 export interface ReplBuiltins {
   desktop: unknown;
   chrome: unknown;
+  trace?: unknown;
   help: () => string;
 }
 
@@ -148,6 +149,7 @@ export class PersistentRepl {
     const sandbox: Record<string, unknown> = {
       desktop: this.builtins.desktop,
       chrome: this.builtins.chrome,
+      trace: this.builtins.trace,
       help: this.builtins.help,
       sleep: (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(ms, 30_000)))),
       emitText: (value: unknown) => {
@@ -181,6 +183,7 @@ export class PersistentRepl {
     const reserved = new Set([
       "desktop",
       "chrome",
+      "trace",
       "help",
       "sleep",
       "emitText",

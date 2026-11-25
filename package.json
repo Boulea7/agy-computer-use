@@ -1,7 +1,7 @@
 {
   "name": "agy-computer-use",
-  "version": "0.6.0",
-  "description": "Clean-room macOS Computer Use + Chrome Extension bridge deeply adapted for Google AntiGravity (persistent JS REPL + AX Diff + Vision OCR + MCP App Control Deck)",
+  "version": "0.7.0",
+  "description": "Clean-room macOS Computer Use + Chrome Extension bridge deeply adapted for Google AntiGravity (persistent JS REPL + AX Diff + Vision OCR + Guardrails + Trace Replay + MCP App Control Deck)",
   "type": "module",
   "main": "dist/index.js",
   "bin": {

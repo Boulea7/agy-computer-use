@@ -12,9 +12,18 @@ enum InputEngine {
         return CGPoint(x: x, y: y)
     }
 
-    static func click(windowId: Int?, x: Double, y: Double, button: String = "left", count: Int = 1, key: String? = nil) throws {
+    static func click(
+        windowId: Int?,
+        x: Double,
+        y: Double,
+        button: String = "left",
+        count: Int = 1,
+        key: String? = nil,
+        restoreCursor: Bool = false
+    ) throws {
         try Permissions.requireAccessibility()
         try AbortState.shared.check()
+        let savedCursor = restoreCursor ? CGEvent(source: nil)?.location : nil
         if let wid = windowId {
             _ = try WindowManager.activateWindow(windowId: wid)
             usleep(60_000)
@@ -58,6 +67,13 @@ enum InputEngine {
             usleep(25_000)
             up.post(tap: .cghidEventTap)
             usleep(30_000)
+        }
+
+        if let saved = savedCursor, !AbortState.shared.isAborted() {
+            if let backMove = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: saved, mouseButton: .left) {
+                backMove.post(tap: .cghidEventTap)
+                AbortState.shared.recordAgentPointer(saved)
+            }
         }
     }
 
@@ -114,8 +130,10 @@ enum InputEngine {
         up.post(tap: .cghidEventTap)
     }
 
-    static func scroll(windowId: Int?, x: Double, y: Double, deltaX: Int, deltaY: Int) throws {
+    static func scroll(windowId: Int?, x: Double, y: Double, deltaX: Int, deltaY: Int, restoreCursor: Bool = false) throws {
         try Permissions.requireAccessibility()
+        try AbortState.shared.check()
+        let savedCursor = restoreCursor ? CGEvent(source: nil)?.location : nil
         if let wid = windowId {
             _ = try WindowManager.activateWindow(windowId: wid)
             usleep(40_000)
@@ -123,6 +141,7 @@ enum InputEngine {
         let pt = try toGlobalPoint(windowId: windowId, x: x, y: y)
         if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) {
             move.post(tap: .cghidEventTap)
+            AbortState.shared.recordAgentPointer(pt)
             usleep(15_000)
         }
         guard let ev = CGEvent(
@@ -136,6 +155,14 @@ enum InputEngine {
             throw BridgeError(code: "EVENT_CREATE_FAILED", message: "Failed to create scroll wheel event.")
         }
         ev.post(tap: .cghidEventTap)
+
+        if let saved = savedCursor, !AbortState.shared.isAborted() {
+            usleep(15_000)
+            if let backMove = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: saved, mouseButton: .left) {
+                backMove.post(tap: .cghidEventTap)
+                AbortState.shared.recordAgentPointer(saved)
+            }
+        }
     }
 
     static func typeText(windowId: Int?, text: String) throws {

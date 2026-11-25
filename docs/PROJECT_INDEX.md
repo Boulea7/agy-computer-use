@@ -10,7 +10,7 @@ Quick reference for navigating the `agy-computer-use` codebase, layer boundaries
 src/types.ts
    │
    ▼
-src/core/ (ax-diff, repl, safety, app-policy, action-log, ipc-control, screenshots)
+src/core/ (ax-diff, repl, safety, app-policy, injection-guard, loop-guard, action-log, trace-recorder, ipc-control, screenshots)
    │
    ├──────────────────────────┐
    ▼                          ▼
@@ -39,20 +39,23 @@ Internal callers import cleanly from each layer's barrel (`src/core/index.ts`, `
 |---|---|---|
 | `src/types.ts` | Shared | Shared interfaces (`WindowInfo`, `AppInfo`, `RawAXNode`, `NormalizedAXNode`, `ChromeTabInfo`, `ReplExecutionResult`) |
 | `src/core/index.ts` | Core | Core barrel exports |
-| `src/core/ax-diff.ts` | Core | Unified macOS + CDP AX normalization, wrapper pruning, stable `eN` ref recycling, incremental diffing |
-| `src/core/repl.ts` | Core | `acorn`-rewritten persistent Node VM REPL (64-entry AST cache, `top-level await`, `emitText`/`emitImage`, base64 stripping) |
+| `src/core/ax-diff.ts` | Core | Unified macOS + CDP AX normalization, `interactiveOnly` pruning, stable `eN` ref recycling, incremental diffing |
+| `src/core/repl.ts` | Core | `acorn`-rewritten persistent Node VM REPL (64-entry AST cache, `top-level await`, `trace.*` builtin, `emitText`/`emitImage`, base64 stripping) |
 | `src/core/safety.ts` | Core | URL scheme guardrails, sensitive upload path blocking, token/URL secret redaction |
-| `src/core/app-policy.ts` | Core | Fail-closed password-manager blocklist with `policy.json` (`allowApps`/`denyApps`) overrides |
+| `src/core/app-policy.ts` | Core | Fail-closed password-manager blocklist + wildcard `allowDomains`/`denyDomains`/`readOnlyDomains` via `policy.json` |
+| `src/core/injection-guard.ts` | Core | Indirect prompt-injection heuristic scanner (`scanUntrustedContent`, `guardUntrustedText`) across web/AX/OCR payloads |
+| `src/core/loop-guard.ts` | Core | Per-turn action budget (`120`), 3x consecutive identical failure detection, and 3x no-op UI stall warnings |
 | `src/core/action-log.ts` | Core | 200-entry sanitized `ActionLog` ring buffer & latency telemetry |
+| `src/core/trace-recorder.ts` | Core | Bounded 150-step session trace recorder + standalone filterable dark/light offline HTML replay exporter (`0600`) |
 | `src/core/screenshots.ts` | Core | Bounded JPEG screenshot persistence (`0700` dir, `0600` files, auto-pruning past `maxFiles`) |
 | `src/core/ipc-control.ts` | Core | Per-PID Unix domain sockets (`sockets/mcp-<pid>.sock`) with dead-PID pruning |
 | `src/desktop/index.ts` | Desktop | Desktop barrel exports |
 | `src/desktop/macos-client.ts` | Desktop | Persistent NDJSON client to `AGY Computer Use.app`, `app-policy` guard, OCR/display/framing wrappers, `desktop.*` REPL API |
 | `src/chrome/index.ts` | Chrome | Chrome barrel exports |
 | `src/chrome/browser-client.ts` | Chrome | Backend negotiation (MV3 Extension vs Direct CDP), `openTabs`, fail-closed `claimTab`, `newTab`, `history()`, `endTurn` |
-| `src/chrome/tab-session.ts` | Chrome | Complete `Tab` session API (`goto`, `content`, `extract`, `selectOption`, `webmcp`, `waitFor`, `network`, `frames`, `setInputFiles`, `drag`, `getDialog`/`handleDialog`, stale-ref self-healing `ax.*`) |
-| `src/chrome/locators.ts` | Chrome | Zero-dependency CDP Playwright-style locators (`locator`, `getByRole/Text/Label/Placeholder/TestId`, Shadow DOM piercing, element `.screenshot()`) |
-| `src/chrome/page-scripts.ts` | Chrome | In-page DOM scripts: Web SoM overlay, readable Markdown, structured `extract()`, WebMCP discovery/call, adaptive `MutationObserver` settle & `waitFor` |
+| `src/chrome/tab-session.ts` | Chrome | Complete `Tab` session API (`goto`, `content`, `extract`, `find`, `setViewport`, `selectOption`, `webmcp`, `waitFor`, `network`, `frames`, `setInputFiles`, `drag`, `getDialog`/`handleDialog`, stale-ref self-healing `ax.*`) |
+| `src/chrome/locators.ts` | Chrome | Zero-dependency CDP Playwright-style locators w/ Shadow DOM piercing, `elementFromPoint` occlusion checks, and element `.screenshot()` |
+| `src/chrome/page-scripts.ts` | Chrome | In-page DOM scripts: Web SoM overlay, hidden-injection-filtered Markdown & `extract()`, semantic `find()`, WebMCP discovery/call, adaptive `MutationObserver` settle & `waitFor` |
 | `src/chrome/keys.ts` | Chrome | Keysym chord and modifier bitmask translation for CDP `Input.dispatchKeyEvent` |
 | `src/chrome/cdp-client.ts` | Chrome | Direct CDP WebSocket client, `DevToolsActivePort` auto-discovery, bounded console/network/dialog tracking |
 | `src/chrome/relay-server.ts` | Chrome | `127.0.0.1` WebSocket relay (`/ext` + `/peer`) with Primary/Peer multiplexing & automatic failover |
@@ -83,4 +86,4 @@ Internal callers import cleanly from each layer's barrel (`src/core/index.ts`, `
 - `packages/chrome-extension/`: Clean-room MV3 extension (`manifest.json`, `background.js`, `popup.{html,css,js}`).
 - `antigravity-plugin/`: Native AntiGravity plugin (`plugin.json`, `mcp_config.json`, `hooks.json`, `hooks/on-stop.sh`, `scripts/launch-mcp.sh`, `rules/AGENTS.md`, `skills/agy-computer-use/SKILL.md`, `agents/cua-operator.md`).
 - `scripts/`: `build-native.sh`, `build-app-bundle.sh`, `build-ui.mjs`, `install-antigravity-plugin.mjs`, `install-chrome-native-host.mjs`, `benchmark.mjs`.
-- `tests/`: `app-policy-and-log.test.ts`, `ax-diff.test.ts`, `repl.test.ts`, `chrome-bridge.test.ts`, `chrome-cdp-real.test.ts`, `multi-client-relay.test.ts`, `native-host.test.ts`, `safety-and-hooks.test.ts`, `mcp-e2e.test.ts`.
+- `tests/`: `app-policy-and-log.test.ts`, `v07-guards-and-trace.test.ts`, `ax-diff.test.ts`, `repl.test.ts`, `chrome-bridge.test.ts`, `chrome-cdp-real.test.ts`, `multi-client-relay.test.ts`, `native-host.test.ts`, `safety-and-hooks.test.ts`, `mcp-e2e.test.ts`.

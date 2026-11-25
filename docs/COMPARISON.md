@@ -25,7 +25,7 @@ This document compares **11 major Computer Use & browser automation approaches**
 | **`microsoft/playwright-mcp` (Extension)** | No | Yes (Playwright ext) | No (granular MCP tools) | Full snapshots | No | No | No | No | Apache-2.0 |
 | **`ChromeDevTools/chrome-devtools-mcp`** | No | Needs debug port | No | No | No | No | No | No | Open-source |
 | **`BrowserMCP/mcp` / `anomalyco/browser-control`** | No | Yes (MV3 extension) | No | No | No | No | No | No | Open-source |
-| **`agy-computer-use` (v0.6.0)** | **Yes (`AGY Computer Use.app`)** | **Yes (MV3 Ext + Direct CDP)** | **Yes (`cua_exec`, 4 model tools)** | **Yes (`AXDiffStore` + stale-ref self-heal)** | **Yes (Apple Vision `ocr` / `clickText`)** | **Yes (`tab.extract()` + `tab.webmcp()`)** | **Yes (`desktop.zoom`, `tab.zoom`, `locator.screenshot`)** | **Yes (Policy + Ripple + Takeover + MCP App Deck)** | **100% Clean-Room MIT** |
+| **`agy-computer-use` (v0.7.0)** | **Yes (`AGY Computer Use.app` w/ `restoreCursor`)** | **Yes (MV3 Ext + Direct CDP w/ background tabs)** | **Yes (`cua_exec`, 4 model tools)** | **Yes (`AXDiffStore` + `interactiveOnly` + dual-plane self-heal)** | **Yes (Apple Vision `ocr` / `clickText`)** | **Yes (`tab.extract()`, `tab.find()`, `tab.webmcp()`)** | **Yes (`desktop.zoom`, `tab.zoom`, `locator.screenshot`)** | **Yes (Injection/Domain/LoopGuard + HTML Trace Replay + MCP App Deck)** | **100% Clean-Room MIT** |
 
 ---
 
@@ -35,25 +35,27 @@ Measured directly on **macOS 27.0.1 (`arm64`)**, **Node.js `v26.13.1`**, and **h
 
 ### macOS Native Bridge (`AGY Computer Use.app`)
 
-| Metric | v0.3 Baseline | **v0.6.0 Measured** | Payload / Est. Tokens | Improvement / Note |
+| Metric | v0.3 Baseline | **v0.7.0 Measured** | Payload / Est. Tokens | Improvement / Note |
 |---|---:|---:|---:|---|
-| `desktop.listWindows()` (5-run median) | 1.1 ms | **0.8 ms** | — | Parallel AX title enrichment + warm `serve` |
-| `desktop.getWindowState()` initial AX tree | 22.4 ms | **6.1 ms** | 2,522 chars (~631 tokens) | **3.67x faster** (12 -> 1 Mach IPC via `CopyMultipleAttributeValues`) |
-| `desktop.getWindowState()` unchanged diff | 12.9 ms | **5.5 ms** | 148 chars (~37 tokens) | **94.1% token reduction** |
-| `ScreenCaptureKit` capture (`1440x810` JPEG) | 77.1 ms | **80.7 ms** | 142,614 bytes | Hardware-accelerated window/display capture |
-| **Apple Vision `desktop.ocr()` (fast)** | N/A | **98.0 ms** | **39 recognized items** | Local multi-script (EN/ZH/JA) without VLM screenshot tax |
+| `desktop.listWindows()` (5-run median) | 1.1 ms | **0.6 ms** | — | Parallel AX title enrichment + warm `serve` |
+| `desktop.getWindowState()` initial AX tree | 22.4 ms | **6.4 ms** | 2,440 chars (~610 tokens) | **3.50x faster** (12 -> 1 Mach IPC via `CopyMultipleAttributeValues`) |
+| `desktop.getWindowState()` unchanged diff | 12.9 ms | **5.7 ms** | 148 chars (~37 tokens) | **93.9% token reduction** |
+| `ScreenCaptureKit` capture (`1440x810` JPEG) | 77.1 ms | **82.7 ms** | 220,712 bytes | Hardware-accelerated window/display capture |
+| **Apple Vision `desktop.ocr()` (fast)** | N/A | **90.6 ms** | **43 recognized items** | Local multi-script (EN/ZH/JA) without VLM screenshot tax |
 
 ### Google Chrome 158 (40-Row SaaS Dashboard Fixture)
 
-| Perception / Action Mode | v0.3 Baseline | **v0.6.0 Measured** | Payload / Est. Tokens | Reduction / Speedup |
+| Perception / Action Mode | v0.3 Baseline | **v0.7.0 Measured** | Payload / Est. Tokens | Reduction / Speedup |
 |---|---:|---:|---:|---|
-| Raw CDP `Accessibility.getFullAXTree` JSON | 6.7 ms | 6.2 ms | 238,139 chars (~59,535 tokens) | Baseline (raw JSON) |
-| Pruned Compact AX (`tab.ax.snapshot`) | 7.5 ms | 9.5 ms | 22,557 chars (~5,640 tokens) | **-90.5% tokens** |
-| **Incremental AX Diff (after click mutation)** | 10.0 ms | **7.7 ms** | **468 chars (~117 tokens)** | **-99.8% tokens** (-97.9% vs compact) |
-| Readable Markdown (`tab.content()`) | 1.6 ms | **1.0 ms** | 971 chars (~243 tokens) | Best for article/docs reading |
-| **Structured Data (`tab.extract()`)** | N/A | **1.0 ms** | 1 table x 40 rows | Deterministic JSON tables, headings, fields & links |
-| Viewport JPEG Screenshot | 51.7 ms | **30.3 ms** | 106,197 bytes | Optional `w1..wN` SoM overlay |
-| **Batched 5-step REPL turn** (`fill` + `click` + `waitFor` + `snapshot` + `network`) | 142.6 ms | **63.3 ms** | 1 MCP call | **2.25x faster (-55.6% latency)** via adaptive settle + `MutationObserver` |
+| Raw CDP `Accessibility.getFullAXTree` JSON | 6.7 ms | 8.2 ms | 238,139 chars (~59,535 tokens) | Baseline (raw JSON) |
+| Pruned Compact AX (`tab.ax.snapshot`) | 7.5 ms | 8.0 ms | 22,557 chars (~5,640 tokens) | **-90.5% tokens** |
+| **Interactive-Only AX (`interactiveOnly: true`)** | N/A | **6.9 ms** | **4,062 chars (~1,016 tokens)** | **-98.3% vs raw CDP (-82.0% vs compact)** |
+| **Incremental AX Diff (after click mutation)** | 10.0 ms | **6.5 ms** | **468 chars (~117 tokens)** | **-99.8% tokens** (-97.9% vs compact) |
+| **Semantic Element Search (`tab.find()`)** | N/A | **1.7 ms** | 1 ranked hit (Shadow DOM + occlusion) | Zero-shot ranked locator discovery |
+| Readable Markdown (`tab.content()`) | 1.6 ms | **1.5 ms** | 971 chars (~243 tokens) | Best for article/docs reading (hidden traps stripped) |
+| **Structured Data (`tab.extract()`)** | N/A | **0.9 ms** | 1 table x 40 rows | Deterministic JSON tables, headings, fields & links |
+| Viewport JPEG Screenshot | 51.7 ms | **38.8 ms** | 106,197 bytes | Optional `w1..wN` SoM overlay |
+| **Batched 5-step REPL turn** (`fill` + `click` + `waitFor` + `snapshot` + `network`) | 142.6 ms | **65.2 ms** | 1 MCP call | **2.19x faster (-54.3% latency)** via adaptive settle + `MutationObserver` |
 
 Reproduce anytime on your own machine:
 

@@ -184,12 +184,18 @@ const PAGE_RESOLVER_SCRIPT = `((query) => {
   return { current, isVisible, norm };
 })`;
 
+export interface LocatorHooks {
+  onBeforeWrite?: (action: string, target: string) => void;
+  onAfterWrite?: (action: string, target: string, ok: boolean, elapsedMs: number, detail?: string) => void;
+}
+
 export class TabLocator {
   constructor(
     private readonly sendCdp: CdpSendFn,
     private readonly query: LocatorQuery,
     private readonly afterActionSettle: (explicitMs?: number) => Promise<void>,
-    private readonly captureClip?: CaptureClipFn
+    private readonly captureClip?: CaptureClipFn,
+    private readonly hooks?: LocatorHooks
   ) {}
 
   private chain(step: LocatorStep): TabLocator {
@@ -197,7 +203,8 @@ export class TabLocator {
       this.sendCdp,
       { steps: [...this.query.steps, step], index: undefined },
       this.afterActionSettle,
-      this.captureClip
+      this.captureClip,
+      this.hooks
     );
   }
 
@@ -226,11 +233,11 @@ export class TabLocator {
   }
 
   first(): TabLocator {
-    return new TabLocator(this.sendCdp, { ...this.query, index: 0 }, this.afterActionSettle, this.captureClip);
+    return new TabLocator(this.sendCdp, { ...this.query, index: 0 }, this.afterActionSettle, this.captureClip, this.hooks);
   }
 
   nth(index: number): TabLocator {
-    return new TabLocator(this.sendCdp, { ...this.query, index }, this.afterActionSettle, this.captureClip);
+    return new TabLocator(this.sendCdp, { ...this.query, index }, this.afterActionSettle, this.captureClip, this.hooks);
   }
 
   private describe(): string {
@@ -352,32 +359,90 @@ export class TabLocator {
     throw new Error(`Timed out after ${timeoutMs}ms waiting for ${this.describe()} to become ${targetState}`);
   }
 
-  private async scrollAndGetCenter(objectId: string): Promise<{ cx: number; cy: number }> {
+  private async scrollAndGetCenter(
+    objectId: string,
+    opts: { checkOcclusion?: boolean; force?: boolean } = {}
+  ): Promise<{ cx: number; cy: number }> {
     await this.sendCdp("DOM.scrollIntoViewIfNeeded", { objectId }).catch(() => {});
     const res = (await this.sendCdp("Runtime.callFunctionOn", {
       objectId,
+      arguments: [{ value: opts.checkOcclusion !== false }, { value: Boolean(opts.force) }],
       returnByValue: true,
-      functionDeclaration: `function() {
+      functionDeclaration: `function(checkOcclusion, force) {
         this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         const r = this.getBoundingClientRect();
-        return { x: r.left, y: r.top, width: r.width, height: r.height };
+        if (r.width <= 0 || r.height <= 0) {
+          return { zeroBox: true };
+        }
+        const deepHit = (x, y) => {
+          let hit = document.elementFromPoint(x, y);
+          while (hit && hit.shadowRoot) {
+            const inner = hit.shadowRoot.elementFromPoint(x, y);
+            if (!inner || inner === hit) break;
+            hit = inner;
+          }
+          return hit;
+        };
+        const ownsPoint = (el, hit) => {
+          if (!hit) return true;
+          let cur = hit;
+          while (cur) {
+            if (cur === el || el.contains(cur)) return true;
+            const root = cur.getRootNode && cur.getRootNode();
+            cur = cur.parentElement || (root && root.host) || null;
+          }
+          return false;
+        };
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        if (!checkOcclusion || force) {
+          return { cx, cy };
+        }
+        const centerHit = deepHit(cx, cy);
+        if (ownsPoint(this, centerHit)) {
+          return { cx, cy };
+        }
+        const probes = [
+          [r.left + r.width * 0.25, r.top + r.height * 0.25],
+          [r.left + r.width * 0.75, r.top + r.height * 0.25],
+          [r.left + r.width * 0.25, r.top + r.height * 0.75],
+          [r.left + r.width * 0.75, r.top + r.height * 0.75],
+        ];
+        for (const [px, py] of probes) {
+          const hit = deepHit(px, py);
+          if (ownsPoint(this, hit)) {
+            return { cx: px, cy: py };
+          }
+        }
+        const cls = centerHit && typeof centerHit.className === "string" && centerHit.className.trim()
+          ? "." + centerHit.className.trim().split(/\\s+/).slice(0, 2).join(".")
+          : "";
+        const blocker = centerHit
+          ? (centerHit.tagName.toLowerCase() + (centerHit.id ? "#" + centerHit.id : "") + cls)
+          : "overlay";
+        return { blockedBy: blocker };
       }`,
-    })) as { result?: { value?: { x: number; y: number; width: number; height: number } } };
+    })) as { result?: { value?: { zeroBox?: boolean; blockedBy?: string; cx?: number; cy?: number } } };
 
-    const rect = res.result?.value;
-    if (!rect || rect.width <= 0 || rect.height <= 0) {
+    const info = res.result?.value;
+    if (!info || info.zeroBox) {
       throw new Error(`Element ${this.describe()} is not visible (zero bounding box).`);
     }
+    if (info.blockedBy) {
+      throw new Error(
+        `Click blocked: ${this.describe()} is obscured by <${info.blockedBy}>. Dismiss the overlay or pass { force: true }.`
+      );
+    }
     return {
-      cx: rect.x + rect.width / 2,
-      cy: rect.y + rect.height / 2,
+      cx: info.cx!,
+      cy: info.cy!,
     };
   }
 
   async hover(): Promise<{ x: number; y: number }> {
     await this.waitFor({ state: "visible", timeoutMs: 5_000 }).catch(() => {});
     const objectId = await this.resolveSingleObjectId();
-    const { cx, cy } = await this.scrollAndGetCenter(objectId);
+    const { cx, cy } = await this.scrollAndGetCenter(objectId, { checkOcclusion: false });
     await this.sendCdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy });
     return { x: Math.round(cx), y: Math.round(cy) };
   }
@@ -388,7 +453,7 @@ export class TabLocator {
     }
     await this.waitFor({ state: "visible", timeoutMs: 5_000 }).catch(() => {});
     const objectId = await this.resolveSingleObjectId();
-    await this.scrollAndGetCenter(objectId);
+    await this.scrollAndGetCenter(objectId, { checkOcclusion: false });
     const box = await this.boundingBox();
     if (!box || box.width <= 0 || box.height <= 0) {
       throw new Error(`Element ${this.describe()} has no visible bounding box.`);
@@ -405,55 +470,76 @@ export class TabLocator {
     return { ...shot, box };
   }
 
-  async click(opts: { button?: "left" | "right" | "middle"; clickCount?: number; settleMs?: number } = {}) {
-    await this.waitFor({ state: "visible", timeoutMs: 5_000 }).catch(() => {});
-    const objectId = await this.resolveSingleObjectId();
-    const { cx, cy } = await this.scrollAndGetCenter(objectId);
-    const button = opts.button ?? "left";
-    const clickCount = opts.clickCount ?? 1;
+  async click(opts: { button?: "left" | "right" | "middle"; clickCount?: number; settleMs?: number; force?: boolean } = {}) {
+    const target = this.describe();
+    const start = Date.now();
+    this.hooks?.onBeforeWrite?.("locator.click", target);
+    try {
+      await this.waitFor({ state: "visible", timeoutMs: 5_000 }).catch(() => {});
+      const objectId = await this.resolveSingleObjectId();
+      const { cx, cy } = await this.scrollAndGetCenter(objectId, {
+        checkOcclusion: true,
+        force: opts.force,
+      });
+      const button = opts.button ?? "left";
+      const clickCount = opts.clickCount ?? 1;
 
-    await this.sendCdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy });
-    for (let i = 1; i <= clickCount; i += 1) {
-      await this.sendCdp("Input.dispatchMouseEvent", {
-        type: "mousePressed",
-        x: cx,
-        y: cy,
-        button,
-        clickCount: i,
-      });
-      await this.sendCdp("Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        x: cx,
-        y: cy,
-        button,
-        clickCount: i,
-      });
+      await this.sendCdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy });
+      for (let i = 1; i <= clickCount; i += 1) {
+        await this.sendCdp("Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: cx,
+          y: cy,
+          button,
+          clickCount: i,
+        });
+        await this.sendCdp("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: cx,
+          y: cy,
+          button,
+          clickCount: i,
+        });
+      }
+      await this.afterActionSettle(opts.settleMs);
+      this.hooks?.onAfterWrite?.("locator.click", target, true, Date.now() - start);
+      return { clicked: target, x: Math.round(cx), y: Math.round(cy) };
+    } catch (err) {
+      this.hooks?.onAfterWrite?.("locator.click", target, false, Date.now() - start, (err as Error).message);
+      throw err;
     }
-    await this.afterActionSettle(opts.settleMs);
-    return { clicked: this.describe(), x: Math.round(cx), y: Math.round(cy) };
   }
 
   async fill(value: string): Promise<{ filled: string; length: number }> {
-    await this.waitFor({ state: "visible", timeoutMs: 5_000 }).catch(() => {});
-    const objectId = await this.resolveSingleObjectId();
-    await this.sendCdp("DOM.scrollIntoViewIfNeeded", { objectId }).catch(() => {});
-    await this.sendCdp("Runtime.callFunctionOn", {
-      objectId,
-      arguments: [{ value }],
-      functionDeclaration: `function(val) {
-        this.focus();
-        if ("value" in this) {
-          const proto = Object.getPrototypeOf(this);
-          const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
-          if (desc && desc.set) { desc.set.call(this, val); } else { this.value = val; }
-        } else if (this.isContentEditable) {
-          this.textContent = val;
-        }
-        this.dispatchEvent(new Event("input", { bubbles: true }));
-        this.dispatchEvent(new Event("change", { bubbles: true }));
-      }`,
-    });
-    return { filled: this.describe(), length: value.length };
+    const target = this.describe();
+    const start = Date.now();
+    this.hooks?.onBeforeWrite?.("locator.fill", target);
+    try {
+      await this.waitFor({ state: "visible", timeoutMs: 5_000 }).catch(() => {});
+      const objectId = await this.resolveSingleObjectId();
+      await this.sendCdp("DOM.scrollIntoViewIfNeeded", { objectId }).catch(() => {});
+      await this.sendCdp("Runtime.callFunctionOn", {
+        objectId,
+        arguments: [{ value }],
+        functionDeclaration: `function(val) {
+          this.focus();
+          if ("value" in this) {
+            const proto = Object.getPrototypeOf(this);
+            const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+            if (desc && desc.set) { desc.set.call(this, val); } else { this.value = val; }
+          } else if (this.isContentEditable) {
+            this.textContent = val;
+          }
+          this.dispatchEvent(new Event("input", { bubbles: true }));
+          this.dispatchEvent(new Event("change", { bubbles: true }));
+        }`,
+      });
+      this.hooks?.onAfterWrite?.("locator.fill", target, true, Date.now() - start);
+      return { filled: target, length: value.length };
+    } catch (err) {
+      this.hooks?.onAfterWrite?.("locator.fill", target, false, Date.now() - start, (err as Error).message);
+      throw err;
+    }
   }
 
   async check(): Promise<void> {

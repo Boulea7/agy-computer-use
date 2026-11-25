@@ -6,12 +6,21 @@ import {
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps";
 
-type DeckAction = "refresh" | "hide_hud" | "clear_abort" | "release_tabs";
+type DeckAction =
+  | "refresh"
+  | "hide_hud"
+  | "clear_abort"
+  | "release_tabs"
+  | "toggle_takeover_guard"
+  | "export_trace";
+
+type AuditFilter = "all" | "desktop" | "chrome" | "system" | "errors";
 
 interface DisplayInfo {
   id: number;
   width: number;
   height: number;
+  scale?: number;
   scaleFactor?: number;
   isMain?: boolean;
 }
@@ -61,6 +70,38 @@ interface ControlDeckStatusPayload {
     errors: number;
     avgElapsedMs: number;
   };
+  safety?: {
+    policy?: {
+      policyFileExists: boolean;
+      defaultBlockedAppCount: number;
+      allowApps: number;
+      denyApps: number;
+      allowDomains: number;
+      denyDomains: number;
+      readOnlyDomains: number;
+    };
+    loopGuard?: {
+      actionsInLastExec: number;
+      maxActionsPerExec: number;
+      totalLoopWarnings: number;
+      totalStallWarnings: number;
+      consecutiveFailures: number;
+    };
+    injectionAlertsCount?: number;
+    traceStats?: {
+      totalSteps: number;
+      errors: number;
+      warnings: number;
+      screenshotsRetained: number;
+    };
+  };
+  exportedTrace?: {
+    filepath: string;
+    steps: number;
+    errors: number;
+    warnings: number;
+    bytes: number;
+  };
 }
 
 const elVersion = document.getElementById("deck-version")!;
@@ -71,14 +112,20 @@ const elDisplaysList = document.getElementById("displays-list")!;
 const elChromeRole = document.getElementById("chrome-role")!;
 const elChromePills = document.getElementById("chrome-pills")!;
 const elClaimedTabs = document.getElementById("claimed-tabs")!;
+const elTraceSummary = document.getElementById("trace-summary")!;
+const elSafetyPills = document.getElementById("safety-pills")!;
+const elSafetyKv = document.getElementById("safety-kv")!;
 const elAuditSummary = document.getElementById("audit-summary")!;
 const elReplBindings = document.getElementById("repl-bindings")!;
 const elAuditStats = document.getElementById("audit-stats")!;
 const elAuditCount = document.getElementById("audit-count")!;
 const elAuditTimeline = document.getElementById("audit-timeline")!;
 const actionButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-action]"));
+const filterButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-audit-filter]"));
 
 let hasRendered = false;
+let activeFilter: AuditFilter = "all";
+let lastPayload: ControlDeckStatusPayload | null = null;
 
 function createPill(text: string, tone: "ok" | "warn" | "err" | "neutral" = "neutral"): HTMLSpanElement {
   const span = document.createElement("span");
@@ -136,8 +183,56 @@ function extractPayload(result: {
   return null;
 }
 
+function renderAuditTimeline(entries: ActionAuditEntry[]): void {
+  const reversed = [...entries].reverse();
+  const filtered = reversed.filter((item) => {
+    if (activeFilter === "errors") return !item.ok;
+    if (activeFilter === "desktop" || activeFilter === "chrome" || activeFilter === "system") {
+      return item.surface === activeFilter;
+    }
+    return true;
+  });
+
+  elAuditCount.textContent = `${filtered.length}/${entries.length}`;
+  elAuditTimeline.replaceChildren();
+  if (filtered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "No matching recorded actions.";
+    elAuditTimeline.append(empty);
+    return;
+  }
+
+  for (const item of filtered) {
+    const row = document.createElement("div");
+    row.className = "audit-row";
+
+    const surface = document.createElement("span");
+    surface.className = "kv-label";
+    surface.textContent = item.surface;
+
+    const action = document.createElement("span");
+    action.textContent = item.action;
+
+    const target = document.createElement("span");
+    target.className = "audit-target";
+    target.textContent = item.detail ? `${item.target ?? ""} (${item.detail})` : item.target ?? "-";
+    target.title = target.textContent;
+
+    const badge = createPill(item.ok ? "ok" : "err", item.ok ? "ok" : "err");
+
+    const latency = document.createElement("span");
+    latency.className = "kv-val";
+    latency.textContent = `${item.elapsedMs}ms`;
+
+    row.append(surface, action, target, badge, latency);
+    elAuditTimeline.append(row);
+  }
+}
+
 function renderStatus(payload: ControlDeckStatusPayload): void {
   hasRendered = true;
+  lastPayload = payload;
   if (payload.version) {
     elVersion.textContent = `v${payload.version}`;
   }
@@ -168,7 +263,8 @@ function renderStatus(payload: ControlDeckStatusPayload): void {
     elDisplaysList.append(empty);
   } else {
     for (const d of displays) {
-      const scale = d.scaleFactor ? ` @${d.scaleFactor}x` : "";
+      const scaleVal = d.scale ?? d.scaleFactor;
+      const scale = scaleVal ? ` @${scaleVal}x` : "";
       const mainTag = d.isMain ? " [main]" : "";
       elDisplaysList.append(createKvRow(`Display ${d.id}${mainTag}`, `${d.width}x${d.height}${scale}`));
     }
@@ -202,6 +298,33 @@ function renderStatus(payload: ControlDeckStatusPayload): void {
     }
   }
 
+  const safety = payload.safety ?? {};
+  const policy = safety.policy;
+  const lg = safety.loopGuard;
+  const tr = safety.traceStats;
+  const injCount = safety.injectionAlertsCount ?? 0;
+  const loopWarnCount = (lg?.totalLoopWarnings ?? 0) + (lg?.totalStallWarnings ?? 0);
+
+  elTraceSummary.textContent = tr ? `${tr.totalSteps} steps` : "";
+  elSafetyPills.replaceChildren(
+    createPill(`Injection: ${injCount}`, injCount > 0 ? "warn" : "ok"),
+    createPill(`Loop/Stall: ${loopWarnCount}`, loopWarnCount > 0 ? "warn" : "ok"),
+    createPill(`Policy: ${policy?.policyFileExists ? "custom" : "defaults"}`, "neutral")
+  );
+
+  elSafetyKv.replaceChildren(
+    createKvRow(
+      "Domains (allow/deny/ro)",
+      policy ? `${policy.allowDomains}/${policy.denyDomains}/${policy.readOnlyDomains}` : "0/0/0"
+    ),
+    createKvRow(
+      "Blocked apps",
+      policy ? `${policy.defaultBlockedAppCount + policy.denyApps} (${policy.allowApps} allowed)` : "-"
+    ),
+    createKvRow("REPL budget", lg ? `${lg.actionsInLastExec}/${lg.maxActionsPerExec}` : "-"),
+    createKvRow("Trace shots", tr ? `${tr.screenshotsRetained} cached` : "0 cached")
+  );
+
   const stats = payload.actionStats ?? { total: 0, errors: 0, avgElapsedMs: 0 };
   elAuditSummary.textContent = `${stats.total} calls`;
   elReplBindings.replaceChildren();
@@ -220,46 +343,18 @@ function renderStatus(payload: ControlDeckStatusPayload): void {
     createKvRow("Avg latency", `${stats.avgElapsedMs} ms`)
   );
 
-  const history = [...(payload.actionHistory ?? [])].reverse();
-  elAuditCount.textContent = String(history.length);
-  elAuditTimeline.replaceChildren();
-  if (history.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "No recorded actions yet.";
-    elAuditTimeline.append(empty);
+  renderAuditTimeline(payload.actionHistory ?? []);
+
+  if (payload.exportedTrace?.filepath) {
+    setBanner(
+      `Trace exported (${payload.exportedTrace.steps} steps, ${(payload.exportedTrace.bytes / 1024).toFixed(1)} KiB): ${payload.exportedTrace.filepath}`
+    );
   } else {
-    for (const item of history) {
-      const row = document.createElement("div");
-      row.className = "audit-row";
-
-      const surface = document.createElement("span");
-      surface.className = "kv-label";
-      surface.textContent = item.surface;
-
-      const action = document.createElement("span");
-      action.textContent = item.action;
-
-      const target = document.createElement("span");
-      target.className = "audit-target";
-      target.textContent = item.detail ? `${item.target ?? ""} (${item.detail})` : item.target ?? "-";
-      target.title = target.textContent;
-
-      const badge = createPill(item.ok ? "ok" : "err", item.ok ? "ok" : "err");
-
-      const latency = document.createElement("span");
-      latency.className = "kv-val";
-      latency.textContent = `${item.elapsedMs}ms`;
-
-      row.append(surface, action, target, badge, latency);
-      elAuditTimeline.append(row);
-    }
+    setBanner(`Updated at ${new Date().toLocaleTimeString()}`);
   }
-
-  setBanner(`Updated at ${new Date().toLocaleTimeString()}`);
 }
 
-const app = new App({ name: "AGY CUA Control Deck", version: "0.6.0" }, {});
+const app = new App({ name: "AGY CUA Control Deck", version: "0.7.0" }, {});
 
 app.ontoolinput = () => {
   setBanner("Loading runtime status...");
@@ -307,6 +402,20 @@ for (const btn of actionButtons) {
     const action = btn.dataset.action as DeckAction | undefined;
     if (action) {
       void runDeckAction(action);
+    }
+  });
+}
+
+for (const btn of filterButtons) {
+  btn.addEventListener("click", () => {
+    const f = btn.dataset.auditFilter as AuditFilter | undefined;
+    if (!f) return;
+    activeFilter = f;
+    for (const b of filterButtons) {
+      b.classList.toggle("active-filter", b.dataset.auditFilter === activeFilter);
+    }
+    if (lastPayload) {
+      renderAuditTimeline(lastPayload.actionHistory ?? []);
     }
   });
 }

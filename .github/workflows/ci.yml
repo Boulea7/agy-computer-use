@@ -42,6 +42,7 @@ jobs:
           tsc -p tsconfig.test.json
           node --test \
             dist-tests/tests/app-policy-and-log.test.js \
+            dist-tests/tests/v07-guards-and-trace.test.js \
             dist-tests/tests/ax-diff.test.js \
             dist-tests/tests/repl.test.js \
             dist-tests/tests/chrome-bridge.test.js \

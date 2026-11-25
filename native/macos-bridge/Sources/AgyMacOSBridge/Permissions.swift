@@ -12,7 +12,9 @@ enum Permissions {
             axTrusted: axTrusted,
             screenRecording: screenRecording,
             executablePath: executablePath,
-            osVersion: osVersion
+            osVersion: osVersion,
+            aborted: AbortState.shared.isAborted(),
+            guardTakeover: AbortState.shared.isGuardTakeoverEnabled()
         )
     }
 

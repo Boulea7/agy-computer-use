@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url";
 import { ActionLog } from "../core/action-log.js";
 import { assertAppAllowed } from "../core/app-policy.js";
 import { AXDiffStore, normalizeMacOSAXTree } from "../core/ax-diff.js";
+import { guardUntrustedText } from "../core/injection-guard.js";
+import { LoopGuard } from "../core/loop-guard.js";
+import { TraceRecorder } from "../core/trace-recorder.js";
 import type {
   AXSnapshotResult,
   AppInfo,
@@ -66,7 +69,10 @@ export class MacOSBridgeClient {
   constructor(
     private readonly axDiff: AXDiffStore,
     private readonly onImage?: (img: ImageOutput) => void,
-    private readonly actionLog?: ActionLog
+    private readonly actionLog?: ActionLog,
+    private readonly loopGuard?: LoopGuard,
+    private readonly traceRecorder?: TraceRecorder,
+    private readonly onInjectionWarning?: (msg: string) => void
   ) {}
 
   private cacheWindows(wins: WindowInfo[]): void {
@@ -88,24 +94,50 @@ export class MacOSBridgeClient {
 
   private async tracked<T>(action: string, target: string | undefined, fn: () => Promise<T>): Promise<T> {
     const start = Date.now();
+    this.loopGuard?.beforeAction("desktop", action, target);
     try {
       const res = await fn();
+      const elapsedMs = Date.now() - start;
       this.actionLog?.record({
         surface: "desktop",
         action,
         target,
         ok: true,
-        elapsedMs: Date.now() - start,
+        elapsedMs,
+      });
+      this.loopGuard?.afterAction("desktop", action, target, true);
+      const shot =
+        res && typeof res === "object" && "base64" in res && typeof (res as { base64?: unknown }).base64 === "string"
+          ? (res as unknown as ImageOutput)
+          : undefined;
+      this.traceRecorder?.recordStep({
+        surface: "desktop",
+        action,
+        target,
+        ok: true,
+        elapsedMs,
+        screenshot: shot,
       });
       return res;
     } catch (err) {
+      const elapsedMs = Date.now() - start;
+      const message = (err as Error).message;
       this.actionLog?.record({
         surface: "desktop",
         action,
         target,
         ok: false,
-        elapsedMs: Date.now() - start,
-        detail: (err as Error).message,
+        elapsedMs,
+        detail: message,
+      });
+      this.loopGuard?.afterAction("desktop", action, target, false);
+      this.traceRecorder?.recordStep({
+        surface: "desktop",
+        action,
+        target,
+        ok: false,
+        elapsedMs,
+        detail: message,
       });
       throw err;
     }
@@ -255,6 +287,7 @@ export class MacOSBridgeClient {
         includeScreenshot?: boolean;
         annotate?: boolean;
         disableDiff?: boolean;
+        interactiveOnly?: boolean;
         query?: string;
         maxDepth?: number;
         maxNodes?: number;
@@ -268,33 +301,16 @@ export class MacOSBridgeClient {
           let isDiff = false;
           let windowInfo: WindowInfo | undefined;
           let storedRefs: Map<string, RefTarget> | undefined;
+          let injectionWarnings: string[] = [];
 
           if (includeText || opts.annotate) {
-            const snap = await this.call<AXSnapshotResult>("ax_snapshot", {
-              windowId: opts.windowId,
-              maxDepth: opts.maxDepth ?? 16,
-              maxNodes: opts.maxNodes ?? 600,
-            });
-            this.cacheWindows([snap.window]);
-            snapshotId = snap.snapshotId;
-            windowInfo = snap.window;
-            const normalized = normalizeMacOSAXTree(snap.root);
-            const header = `[Window ${snap.window.id} | ${snap.window.ownerName} | ${JSON.stringify(snap.window.title || "")} | ${snap.snapshotId}]`;
-            const formatted = this.axDiff.format({
-              targetKey: `window:${opts.windowId}`,
-              snapshotId: snap.snapshotId,
-              header,
-              root: normalized,
-              disableDiff: opts.disableDiff,
-              query: opts.query,
-            });
-            axText = formatted.text;
-            isDiff = formatted.isDiff;
-            storedRefs = formatted.refs;
-            this.windowSnapshots.set(opts.windowId, {
-              snapshotId: snap.snapshotId,
-              refs: formatted.refs,
-            });
+            const captured = await this.snapshotWindowAx(opts);
+            snapshotId = captured.snapshotId;
+            axText = captured.axText;
+            isDiff = captured.isDiff;
+            windowInfo = captured.windowInfo;
+            storedRefs = captured.refs;
+            injectionWarnings = captured.injectionWarnings;
           } else {
             windowInfo = await this.call<WindowInfo>("get_window", { windowId: opts.windowId });
             this.cacheWindows([windowInfo]);
@@ -309,12 +325,14 @@ export class MacOSBridgeClient {
               windowId: opts.windowId,
               annotations,
             });
-            this.onImage?.({
+            const shotImg: ImageOutput = {
               base64: screenshot.base64,
               mimeType: screenshot.mimeType,
               filepath: screenshot.filepath,
               label: `${windowInfo.ownerName} (${opts.windowId})`,
-            });
+            };
+            this.onImage?.(shotImg);
+            this.traceRecorder?.attachLatestScreenshot(shotImg);
           }
 
           return {
@@ -323,6 +341,7 @@ export class MacOSBridgeClient {
             axText,
             isDiff,
             screenshot,
+            ...(injectionWarnings.length > 0 ? { injectionWarnings } : {}),
           };
         }),
 
@@ -335,6 +354,7 @@ export class MacOSBridgeClient {
         button?: "left" | "right" | "middle";
         count?: number;
         key?: string;
+        restoreCursor?: boolean;
       }) =>
         this.tracked("click", opts.ref ?? (opts.windowId != null ? `win:${opts.windowId}` : "screen"), async () => {
           await this.ensureWindowAllowed(opts.windowId);
@@ -346,14 +366,40 @@ export class MacOSBridgeClient {
             if (!resolved.target.nativeId) {
               throw new Error(`Ref '${opts.ref}' has no nativeId.`);
             }
-            return await this.call("ax_click", {
-              snapshotId: resolved.snapshotId,
-              windowId: opts.windowId,
-              nativeId: resolved.target.nativeId,
-              button: opts.button ?? "left",
-              count: opts.count ?? 1,
-              key: opts.key,
-            });
+            try {
+              return await this.call("ax_click", {
+                snapshotId: resolved.snapshotId,
+                windowId: opts.windowId,
+                nativeId: resolved.target.nativeId,
+                button: opts.button ?? "left",
+                count: opts.count ?? 1,
+                key: opts.key,
+              });
+            } catch (err) {
+              const msg = (err as Error).message;
+              const isStale =
+                msg.includes("STALE_SNAPSHOT") ||
+                msg.includes("ELEMENT_NOT_FOUND") ||
+                msg.includes("not exist in snapshot");
+              if (!opts.snapshotId && isStale && resolved.target.name) {
+                const fresh = await this.snapshotWindowAx({ windowId: opts.windowId, disableDiff: true });
+                const candidates = [...fresh.refs.values()].filter(
+                  (t) => t.role === resolved.target.role && t.name === resolved.target.name && Boolean(t.nativeId)
+                );
+                if (candidates.length === 1 && candidates[0].nativeId) {
+                  const retried = await this.call<Record<string, unknown>>("ax_click", {
+                    snapshotId: fresh.snapshotId,
+                    windowId: opts.windowId,
+                    nativeId: candidates[0].nativeId,
+                    button: opts.button ?? "left",
+                    count: opts.count ?? 1,
+                    key: opts.key,
+                  });
+                  return { ...retried, healedFrom: opts.ref, healedTo: candidates[0].ref };
+                }
+              }
+              throw err;
+            }
           }
           if (opts.x == null || opts.y == null) {
             throw new Error("Provide either 'ref' or numeric 'x' and 'y' coordinates.");
@@ -365,6 +411,7 @@ export class MacOSBridgeClient {
             button: opts.button ?? "left",
             count: opts.count ?? 1,
             key: opts.key,
+            restoreCursor: opts.restoreCursor ?? false,
           });
         }),
 
@@ -457,6 +504,7 @@ export class MacOSBridgeClient {
         snapshotId?: string;
         deltaX?: number;
         deltaY?: number;
+        restoreCursor?: boolean;
       }) =>
         this.tracked("scroll", opts.ref ?? (opts.windowId != null ? `win:${opts.windowId}` : "screen"), async () => {
           await this.ensureWindowAllowed(opts.windowId);
@@ -478,6 +526,7 @@ export class MacOSBridgeClient {
             y,
             deltaX: opts.deltaX ?? 0,
             deltaY: opts.deltaY ?? 0,
+            restoreCursor: opts.restoreCursor ?? false,
           });
         }),
 
@@ -574,7 +623,33 @@ export class MacOSBridgeClient {
       ) =>
         this.tracked("ocr", opts.windowId != null ? `win:${opts.windowId}` : "display", async () => {
           await this.ensureWindowAllowed(opts.windowId);
-          return await this.call("ocr", opts);
+          const res = await this.call<{
+            width: number;
+            height: number;
+            elapsedMs: number;
+            count: number;
+            items: Array<{ id: string; text: string; confidence: number; bounds: RectInfo }>;
+          }>("ocr", opts);
+          const combined = (res.items ?? []).map((i) => i.text).join("\n");
+          const guarded = guardUntrustedText(
+            combined,
+            opts.windowId != null ? `macOS OCR window ${opts.windowId}` : "macOS OCR display"
+          );
+          if (guarded.warnings.length > 0) {
+            for (const w of guarded.warnings) {
+              this.onInjectionWarning?.(w);
+              this.traceRecorder?.recordStep({
+                surface: "desktop",
+                action: "ocr.guard",
+                target: opts.windowId != null ? `win:${opts.windowId}` : "display",
+                ok: true,
+                elapsedMs: 0,
+                warning: w,
+              });
+            }
+            return { ...res, injectionWarnings: guarded.warnings };
+          }
+          return res;
         }),
 
       clickText: async (opts: {
@@ -588,6 +663,7 @@ export class MacOSBridgeClient {
         button?: "left" | "right" | "middle";
         count?: number;
         key?: string;
+        restoreCursor?: boolean;
       }) =>
         this.tracked("clickText", opts.text, async () => {
           await this.ensureWindowAllowed(opts.windowId);
@@ -652,6 +728,62 @@ export class MacOSBridgeClient {
     if (!this.hudShown) return;
     this.hudShown = false;
     await this.call("hud_hide").catch(() => {});
+  }
+
+  private async snapshotWindowAx(opts: {
+    windowId: number;
+    maxDepth?: number;
+    maxNodes?: number;
+    disableDiff?: boolean;
+    interactiveOnly?: boolean;
+    query?: string;
+  }) {
+    const snap = await this.call<AXSnapshotResult>("ax_snapshot", {
+      windowId: opts.windowId,
+      maxDepth: opts.maxDepth ?? 16,
+      maxNodes: opts.maxNodes ?? 600,
+    });
+    this.cacheWindows([snap.window]);
+    const normalized = normalizeMacOSAXTree(snap.root);
+    const header = `[Window ${snap.window.id} | ${snap.window.ownerName} | ${JSON.stringify(snap.window.title || "")} | ${snap.snapshotId}]`;
+    const formatted = this.axDiff.format({
+      targetKey: `window:${opts.windowId}`,
+      snapshotId: snap.snapshotId,
+      header,
+      root: normalized,
+      disableDiff: opts.disableDiff,
+      interactiveOnly: opts.interactiveOnly,
+      query: opts.query,
+    });
+    this.windowSnapshots.set(opts.windowId, {
+      snapshotId: snap.snapshotId,
+      refs: formatted.refs,
+    });
+    this.loopGuard?.recordSnapshotHash(`window:${opts.windowId}`, formatted.text);
+
+    const guarded = guardUntrustedText(formatted.text, `macOS window ${snap.window.ownerName}`);
+    if (guarded.warnings.length > 0) {
+      for (const w of guarded.warnings) {
+        this.onInjectionWarning?.(w);
+        this.traceRecorder?.recordStep({
+          surface: "desktop",
+          action: "ax.guard",
+          target: `win:${opts.windowId}`,
+          ok: true,
+          elapsedMs: 0,
+          warning: w,
+        });
+      }
+    }
+
+    return {
+      windowInfo: snap.window,
+      snapshotId: snap.snapshotId,
+      axText: guarded.text,
+      isDiff: formatted.isDiff,
+      refs: formatted.refs,
+      injectionWarnings: guarded.warnings,
+    };
   }
 
   private resolveRef(
