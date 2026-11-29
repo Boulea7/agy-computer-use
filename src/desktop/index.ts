@@ -1,1 +1,2 @@
-export { MacOSBridgeClient, resolveBridgeBinaryPath } from "./macos-client.js";
+export { MacOSBridgeTransport, resolveBridgeBinaryPath } from "./bridge-transport.js";
+export { MacOSBridgeClient } from "./macos-client.js";

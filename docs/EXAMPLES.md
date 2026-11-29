@@ -165,3 +165,26 @@ await tab.setViewport({ reset: true });
 const replay = trace.exportHtml();
 emitText(replay);
 ```
+
+---
+
+## 10. Codex-Aligned Tab Lifecycle, Session Naming, `tab.ax.*` & Built-in Docs (`v0.8`)
+
+```js
+// Read built-in action confirmation or lifecycle guidance directly inside REPL
+emitText(help("confirmations"));
+const fullState = await desktop.getState();
+
+// Name the Chrome tab group, mark deliverable vs handoff, and auto-emit AX diffs
+await chrome.nameSession("Release QA");
+const tab = await chrome.tabs.new("https://example.com");
+await tab.ax.write("state", { interactiveOnly: true }); // auto-emits!
+
+await tab.ax.setValue("e4", "alpha beta gamma");
+await tab.ax.selectText("e4", "beta", { prefix: "alpha ", suffix: " gamma" });
+await tab.ax.paste("e4", "DELTA");
+await tab.waitForLoadState("complete");
+
+// Keep opened tab for user instead of auto-closing temporary agent tabs on endTurn
+tab.markDeliverable();
+```

@@ -19,7 +19,10 @@ async function refresh() {
   }
 
   if (state.extensionId) {
-    pairCmd.innerHTML = `Zero-copy host: <code>npm run pair:chrome -- --extension-id ${state.extensionId}</code>`;
+    const code = document.createElement("code");
+    code.textContent = `npm run pair:chrome -- --extension-id ${state.extensionId}`;
+    const label = state.sessionName ? `Session "${state.sessionName}" · Host: ` : "Zero-copy host: ";
+    pairCmd.replaceChildren(document.createTextNode(label), code);
   }
 
   statusPill.className = "pill";
@@ -46,7 +49,7 @@ async function refresh() {
 
   const tabs = state.claimedTabs || [];
   tabCount.textContent = String(tabs.length);
-  tabList.innerHTML = "";
+  tabList.replaceChildren();
   if (tabs.length === 0) {
     const li = document.createElement("li");
     li.className = "empty";

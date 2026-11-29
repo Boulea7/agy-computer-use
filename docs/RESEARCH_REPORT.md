@@ -294,3 +294,18 @@ Google AntiGravity (Rules + Skill + Stop Hook + `cua-operator` Subagent)
    - `TabLocator.click()` 通过穿透 Shadow DOM 的 `elementFromPoint` 命中校验（中心点 + 4 象限探测）识别遮挡浮层，避免盲目点击透传，同时支持 `{ force: true }` 显式穿透。
    - 新增 `tab.find()` 跨 Shadow DOM 语义排序搜索（实测 **`1.7 ms`**）与 `tab.setViewport()` CDP 响应式仿真。
 6. **v0.7.0 本机实测汇总**：27/27 测试全数通过；Apple Vision OCR 识别 43 个文本项耗时 **`90.6 ms`**；`interactiveOnly` 压缩后仅 **`4,062 chars`（`6.9 ms`）**；`tab.find()` **`1.7 ms`**；`tab.extract()` **`0.9 ms`**；5 步批量 REPL **`65.2 ms`**。
+
+---
+
+## 十一、v0.8 Codex `26.1120.50957` 深度对齐与架构分层重构
+
+对照最新 `codex-cli` 捆绑的 `browser` / `chrome` 插件规范（`api.json`、`tab-cleanup.md`、`session-naming.md`、`accessibility.md`、`confirmations.md`、`browser-control-interruption.md`）并审视本仓模块复杂度后，`v0.8.0` 在保持 100% 洁净室架构的基础上完成了四项深度对齐与代码整理：
+
+1. **内置专题文档引擎 + 4 级行动确认摩擦策略（`src/core/docs-catalog.ts`、`repl.ts`）**
+   - 将 Codex 的动作确认分层规范（必须交由人工 / 执行前必须即时确认 / 首轮预授权即可 / 默认免确认）与中断自然语言播报规则内化至 `AGENTS.md`、`SKILL.md` 及 REPL 内置 `help(topic)` / `docs.list()` / `docs.get(topic)`；同时支持 `display(shot)` 图片别名。
+2. **回合级标签生命周期自动治理 + `chrome.nameSession()` + 扩展自愈（`browser-client.ts`、`tab-session.ts`、`background.js`、`popup.js`）**
+   - 精确区分 `origin: "user" | "agent"` 与回合作用域标记（`markDeliverable()` / `markHandoff()` / `requestUserTakeover()`）：`endTurn(false)` 自动关闭未标记的临时 Agent 标签页、释放交付页/用户页并保持开放、保留交接页跨一轮继续，同时同步扩展端 `tabGroups` 会话分组名称及 50s WebSocket `pong` 心跳超时重连与无 `innerHTML` 安全弹窗。
+3. **`tab.ax.*` / Playwright Locator / `desktop.*` 全原语对齐与大文件解耦（`tab-ax.ts`、`tab-media.ts`、`bridge-transport.ts`）**
+   - 拆分 `MacOSBridgeTransport`、`createTabMediaTools`、`createTabAxApi`，补齐 `tab.ax.write()` 自动回显、`tab.ax.get()` 静默读取、`tab.ax.paste()`、`tab.ax.selectText()`、`click`/`pressKey` `duration` 长按、`disableDiffing` 别名、`tab.url()`/`title()`/`waitForURL()`/`waitForLoadState()`/`clipboard`、Locator `.last()`/`.filter({ hasText })`/`.innerText()`/`.isEnabled()`/`.dblclick()`/`.press()`/`.selectOption()`/`.setChecked()`，以及 `desktop.getState()` / `desktop.getApp()`。
+4. **统一 `agy-cua` CLI 与实测汇总（`src/cli/agy-cua.ts`、`tests/v08-codex-parity.test.ts`）**
+   - 新增统一 `agy-cua` 入口（`status` / `doctor` / `policy --init` / `traces` / `version` / `help`），全量 **30/30 测试全数通过**，40 行仪表盘 `interactiveOnly` 首帧 **`6.9 ms`（`4,062 chars`）**，`tab.extract()` **`0.9 ms`**，5 步 REPL **`64.3 ms`**。

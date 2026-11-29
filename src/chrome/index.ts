@@ -7,7 +7,7 @@ export {
   type NetworkEntry,
 } from "./cdp-client.js";
 export { parseCdpKeyChord, parseCdpModifiers } from "./keys.js";
-export { TabLocator, type CaptureClipFn, type CdpSendFn } from "./locators.js";
+export { TabLocator, type CaptureClipFn, type CdpSendFn, type LocatorHooks } from "./locators.js";
 export {
   decodeNativeMessages,
   encodeNativeMessage,
@@ -26,4 +26,6 @@ export {
   type RelayRole,
   type RelayState,
 } from "./relay-server.js";
+export { createTabAxApi, type TabAxContext } from "./tab-ax.js";
+export { createTabMediaTools, type TabMediaContext } from "./tab-media.js";
 export { createTabSession, type ClaimedTabHandle, type TabSessionContext } from "./tab-session.js";

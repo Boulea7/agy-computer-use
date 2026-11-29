@@ -50,6 +50,7 @@ interface ControlDeckStatusPayload {
   displays?: DisplayInfo[];
   chrome?: {
     backend?: string;
+    sessionName?: string;
     cdpAvailable?: boolean;
     relay?: {
       role?: string;
@@ -59,8 +60,10 @@ interface ControlDeckStatusPayload {
     };
     claimedTabs?: Array<{
       mode: string;
+      origin?: string;
       tabId: number;
       windowId: number;
+      turnMark?: string | null;
     }>;
   };
   replBindings?: string[];
@@ -272,7 +275,8 @@ function renderStatus(payload: ControlDeckStatusPayload): void {
 
   const chrome = payload.chrome ?? {};
   const relay = chrome.relay ?? {};
-  elChromeRole.textContent = relay.role ? `${relay.role}:${relay.port ?? "-"}` : "";
+  const sessionTag = chrome.sessionName ? `${chrome.sessionName} · ` : "";
+  elChromeRole.textContent = relay.role ? `${sessionTag}${relay.role}:${relay.port ?? "-"}` : sessionTag.trim();
   elChromePills.replaceChildren(
     createPill(
       `Backend: ${chrome.backend ?? "disconnected"}`,
@@ -294,7 +298,9 @@ function renderStatus(payload: ControlDeckStatusPayload): void {
     elClaimedTabs.append(empty);
   } else {
     for (const t of claimedTabs) {
-      elClaimedTabs.append(createKvRow(`Tab ${t.tabId}`, `${t.mode} · win ${t.windowId}`));
+      const originLabel = t.origin ? `/${t.origin}` : "";
+      const markLabel = t.turnMark ? ` [${t.turnMark}]` : "";
+      elClaimedTabs.append(createKvRow(`Tab ${t.tabId}`, `${t.mode}${originLabel} · win ${t.windowId}${markLabel}`));
     }
   }
 
@@ -354,7 +360,7 @@ function renderStatus(payload: ControlDeckStatusPayload): void {
   }
 }
 
-const app = new App({ name: "AGY CUA Control Deck", version: "0.7.0" }, {});
+const app = new App({ name: "AGY CUA Control Deck", version: "0.8.0" }, {});
 
 app.ontoolinput = () => {
   setBanner("Loading runtime status...");

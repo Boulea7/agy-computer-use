@@ -1,8 +1,3 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
-import readline from "node:readline";
-import { fileURLToPath } from "node:url";
 import { ActionLog } from "../core/action-log.js";
 import { assertAppAllowed } from "../core/app-policy.js";
 import { AXDiffStore, normalizeMacOSAXTree } from "../core/ax-diff.js";
@@ -19,51 +14,19 @@ import type {
   RefTarget,
   WindowInfo,
 } from "../types.js";
+import { MacOSBridgeTransport, resolveBridgeBinaryPath } from "./bridge-transport.js";
 
-interface PendingRequest {
-  resolve: (value: unknown) => void;
-  reject: (err: Error) => void;
-  timer: NodeJS.Timeout;
-}
+export { resolveBridgeBinaryPath };
 
 interface StoredWindowRefs {
   snapshotId: string;
   refs: Map<string, RefTarget>;
 }
 
-export function resolveBridgeBinaryPath(): string {
-  const envPath = process.env.AGY_CUA_BRIDGE_PATH;
-  if (envPath && fs.existsSync(envPath)) {
-    return envPath;
-  }
-
-  let dir = path.dirname(fileURLToPath(import.meta.url));
-  for (let i = 0; i < 6; i += 1) {
-    const appCandidate = path.join(dir, "dist", "app", "AGY Computer Use.app", "Contents", "MacOS", "agy-macos-bridge");
-    if (fs.existsSync(appCandidate)) return appCandidate;
-    const siblingApp = path.join(dir, "app", "AGY Computer Use.app", "Contents", "MacOS", "agy-macos-bridge");
-    if (fs.existsSync(siblingApp)) return siblingApp;
-    const candidate = path.join(dir, "dist", "bin", "agy-macos-bridge");
-    if (fs.existsSync(candidate)) return candidate;
-    const sibling = path.join(dir, "bin", "agy-macos-bridge");
-    if (fs.existsSync(sibling)) return sibling;
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  throw new Error(
-    "Native binary 'agy-macos-bridge' not found. Run 'npm run build:native' or set AGY_CUA_BRIDGE_PATH."
-  );
-}
-
 export class MacOSBridgeClient {
-  private proc: ChildProcessWithoutNullStreams | null = null;
-  private rl: readline.Interface | null = null;
-  private nextId = 1;
-  private readonly pending = new Map<string, PendingRequest>();
+  private readonly transport = new MacOSBridgeTransport();
   private readonly windowSnapshots = new Map<number, StoredWindowRefs>();
   private readonly windowMetaCache = new Map<number, { ownerName: string; bundleId?: string | null }>();
-  private binaryPath: string | null = null;
   private hudShown = false;
 
   constructor(
@@ -143,97 +106,12 @@ export class MacOSBridgeClient {
     }
   }
 
-  private ensureStarted(): ChildProcessWithoutNullStreams {
-    if (this.proc && !this.proc.killed && this.proc.exitCode === null) {
-      return this.proc;
-    }
-
-    this.binaryPath = resolveBridgeBinaryPath();
-    const child = spawn(this.binaryPath, ["serve"], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-
-    const rl = readline.createInterface({ input: child.stdout });
-    rl.on("line", (line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return;
-      try {
-        const msg = JSON.parse(trimmed) as {
-          id?: string;
-          ok?: boolean;
-          result?: unknown;
-          error?: { code?: string; message?: string };
-        };
-        if (!msg.id) return;
-        const entry = this.pending.get(msg.id);
-        if (!entry) return;
-        this.pending.delete(msg.id);
-        clearTimeout(entry.timer);
-        if (msg.ok) {
-          entry.resolve(msg.result);
-        } else {
-          const code = msg.error?.code ?? "BRIDGE_ERROR";
-          const text = msg.error?.message ?? "Unknown macOS bridge error";
-          entry.reject(new Error(`[${code}] ${text}`));
-        }
-      } catch {
-        // Ignore malformed non-JSON lines on stdout.
-      }
-    });
-
-    child.on("exit", (code) => {
-      this.rl?.close();
-      this.rl = null;
-      this.proc = null;
-      for (const [id, entry] of this.pending) {
-        clearTimeout(entry.timer);
-        entry.reject(new Error(`agy-macos-bridge exited unexpectedly (code=${code ?? "signal"})`));
-        this.pending.delete(id);
-      }
-    });
-
-    this.proc = child;
-    this.rl = rl;
-    return child;
-  }
-
-  async call<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
-    const proc = this.ensureStarted();
-    const id = `req_${this.nextId++}`;
-
-    return await new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`macOS bridge call '${method}' timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-
-      this.pending.set(id, {
-        resolve: resolve as (v: unknown) => void,
-        reject,
-        timer,
-      });
-
-      const payload = JSON.stringify({ id, method, params }) + "\n";
-      proc.stdin.write(payload, (err) => {
-        if (err) {
-          const entry = this.pending.get(id);
-          if (entry) {
-            clearTimeout(entry.timer);
-            this.pending.delete(id);
-          }
-          reject(err);
-        }
-      });
-    });
+  call<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
+    return this.transport.call<T>(method, params, timeoutMs);
   }
 
   dispose(): void {
-    this.rl?.close();
-    this.rl = null;
-    if (this.proc && this.proc.exitCode === null) {
-      this.proc.kill("SIGTERM");
-    }
-    this.proc = null;
+    this.transport.dispose();
   }
 
   clearCaches(): void {
@@ -242,13 +120,51 @@ export class MacOSBridgeClient {
   }
 
   createReplApi() {
+    const listApps = async () => {
+      const apps = await this.call<AppInfo[]>("list_apps");
+      for (const a of apps) this.cacheWindows(a.windows);
+      return apps;
+    };
+
     return {
       status: () => this.call<PermissionStatus>("status"),
       listDisplays: () => this.call("list_displays"),
-      listApps: async () => {
-        const apps = await this.call<AppInfo[]>("list_apps");
-        for (const a of apps) this.cacheWindows(a.windows);
-        return apps;
+      listApps,
+      getState: async () => {
+        const [permissions, displays, apps] = await Promise.all([
+          this.call<PermissionStatus>("status"),
+          this.call("list_displays").catch(() => []),
+          listApps(),
+        ]);
+        const activeApp = apps.find((a) => a.active);
+        const activeWindow =
+          activeApp?.windows.find((w) => w.active) ??
+          activeApp?.windows[0] ??
+          apps.flatMap((a) => a.windows).find((w) => w.active) ??
+          null;
+        return { permissions, displays, apps, activeWindow };
+      },
+      getApp: async (nameOrBundle: string) => {
+        const needle = nameOrBundle.trim().toLowerCase();
+        if (!needle) return null;
+        const apps = await listApps();
+        const match =
+          apps.find(
+            (a) =>
+              a.name.toLowerCase() === needle ||
+              (a.bundleId && a.bundleId.toLowerCase() === needle)
+          ) ??
+          apps.find(
+            (a) =>
+              a.name.toLowerCase().includes(needle) ||
+              Boolean(a.bundleId && a.bundleId.toLowerCase().includes(needle))
+          );
+        if (!match) return null;
+        return {
+          app: match,
+          windows: match.windows,
+          primaryWindow: match.windows.find((w) => w.active) ?? match.windows[0] ?? null,
+        };
       },
       listWindows: async () => {
         const wins = await this.call<WindowInfo[]>("list_windows");
@@ -287,6 +203,7 @@ export class MacOSBridgeClient {
         includeScreenshot?: boolean;
         annotate?: boolean;
         disableDiff?: boolean;
+        disableDiffing?: boolean;
         interactiveOnly?: boolean;
         query?: string;
         maxDepth?: number;
@@ -304,7 +221,10 @@ export class MacOSBridgeClient {
           let injectionWarnings: string[] = [];
 
           if (includeText || opts.annotate) {
-            const captured = await this.snapshotWindowAx(opts);
+            const captured = await this.snapshotWindowAx({
+              ...opts,
+              disableDiff: opts.disableDiff ?? opts.disableDiffing,
+            });
             snapshotId = captured.snapshotId;
             axText = captured.axText;
             isDiff = captured.isDiff;

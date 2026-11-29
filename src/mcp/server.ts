@@ -6,6 +6,7 @@ import { z } from "zod";
 import { ActionLog } from "../core/action-log.js";
 import { getPolicySummary } from "../core/app-policy.js";
 import { AXDiffStore } from "../core/ax-diff.js";
+import { getDocTopic, listDocTopics } from "../core/docs-catalog.js";
 import { LoopGuard } from "../core/loop-guard.js";
 import { PersistentRepl } from "../core/repl.js";
 import { TraceRecorder } from "../core/trace-recorder.js";
@@ -45,74 +46,11 @@ function readControlDeckHtml(): string {
   ].join("");
 }
 
-const REPL_HELP_TEXT = `AGY Computer Use Persistent JS REPL API (v0.7):
-
-1. macOS Native Apps (desktop.*):
-   - await desktop.status()    // includes aborted + guardTakeover flags
-   - await desktop.listDisplays()
-   - await desktop.listApps() / await desktop.listWindows()
-   - await desktop.launchApp("Calculator" | "com.apple.calculator")
-   - await desktop.activateWindow(windowId)
-   - await desktop.setWindowFrame({ windowId, x, y, width, height })
-   - await desktop.minimizeWindow(windowId)
-   - await desktop.getWindowState({ windowId, includeText: true, includeScreenshot: false, annotate: false, disableDiff: false, interactiveOnly: false, query })
-   - await desktop.listMenus({ windowId, pid, maxDepth })
-   - await desktop.clickMenu({ windowId, pid, path: ["File", "New Window"] })
-   - await desktop.waitFor({ windowId, query: "Save", timeoutMs: 10000 })
-   - await desktop.click({ windowId, ref: "e3" } | { windowId, x, y, button, count, key, restoreCursor: false }) // ref auto-heals once if stale
-   - await desktop.ocr({ windowId, displayId, region, query, level: "fast" | "accurate" })
-   - await desktop.clickText({ windowId, displayId, text: "Save", exact: false, index: 0, level: "fast", restoreCursor: false })
-   - await desktop.setValue({ windowId, ref: "e4", value: "text" })
-   - await desktop.typeText({ windowId, text, ref })
-   - await desktop.pressKey({ windowId, key: "super+c" | "Return" | "Tab", background: false })
-   - await desktop.scroll({ windowId, ref, deltaY: 300, restoreCursor: false })
-   - await desktop.drag({ windowId, fromX, fromY, toX, toY })
-   - await desktop.performAction({ windowId, ref, action: "Raise" | "Expand" })
-   - await desktop.screenshot({ windowId, displayId, annotate: true })
-   - await desktop.zoom({ windowId, displayId, x, y, width, height })
-   - await desktop.clipboardRead() / await desktop.clipboardWrite("...")
-   - await desktop.showHud("AGY active · Press Esc to stop") / await desktop.hideHud()
-   - await desktop.setGuardTakeover(true) / await desktop.history(20)
-   - await desktop.isAborted() / await desktop.clearAbort()
-
-2. Real Chrome Tabs (chrome.*):
-   - await chrome.status() / await chrome.history(20)
-   - const tabs = await chrome.user.openTabs()
-   - const tab = await chrome.user.claimTab(tabs[0])   // fail-closed + domain policy checked
-   - const tab = await chrome.tabs.new("https://example.com", { active: true })
-   - await tab.ax.snapshot({ disableDiff: false, interactiveOnly: false, query, includeScreenshot: false, annotate: false })
-   - await tab.ax.write("state" | "screenshot" | "both", { disableDiff, interactiveOnly, query, annotate })
-   - await tab.ax.click("e5") // auto-heals once if DOM node replaced with identical role+name
-   - await tab.ax.setValue("e6", "hello") / typeText("e6", "hello") / pressKey(null, "Return") / scroll("e1", "down", 400)
-   - tab.locator(css) / getByRole(role, { name }) / getByText(text) / getByLabel(label) / getByPlaceholder(text) / getByTestId(id)
-     -> .first() / .nth(i) / .count() / .textContent() / .fill(v) / .click({ force }) / .check() / .uncheck() / .hover() / .screenshot() / .waitFor()
-   - await tab.find("Submit", { interactiveOnly: true, limit: 15 })
-   - await tab.setViewport({ width: 390, height: 844, mobile: true } | { reset: true })
-   - await tab.waitFor({ text, selector, url, timeoutMs })
-   - await tab.content({ maxChars: 16000 })
-   - await tab.extract({ maxTables, maxRows, maxLinks })
-   - await tab.selectOption("e8" | "#env", "Production")
-   - await tab.webmcp().discover() / await tab.webmcp().call(toolName, args)
-   - await tab.setInputFiles("e7" | "input[type=file]", ["/path/to/file.txt"])
-   - await tab.frames() / await tab.evalInFrame(frameId, "document.title")
-   - await tab.network({ statusMin, failedOnly, urlContains, limit })
-   - await tab.drag({ fromX, fromY, toX, toY })
-   - await tab.getDialog() / await tab.handleDialog({ accept: true, promptText })
-   - await tab.screenshot({ annotate: true, fullPage: false })
-   - await tab.zoom({ x, y, width, height })
-   - await tab.eval("document.title") / await tab.logs() / await tab.release()
-
-3. Helpers & Session Trace Replay (trace.*):
-   - await sleep(ms)
-   - emitText(val), emitImage(shot)
-   - trace.stats(), trace.clear(), trace.exportHtml(customPath?)
-`;
-
-const MCP_INSTRUCTIONS = `AGY Computer Use (agy_cua) provides a persistent JavaScript REPL (cua_exec) with:
-- desktop.*: macOS native apps (AX trees w/ interactiveOnly & stale-ref self-healing, Vision OCR + clickText, multi-display, window framing, menu bar, CGEvent w/ restoreCursor + postToPid, ScreenCaptureKit + SoM + 2x zoom, floating HUD + click ripple + Esc/human takeover guard, sensitive-app policy).
-- chrome.*: Real Chrome via AGY Chrome Bridge MV3 extension or CDP fallback (fail-closed claimTab + domain read/write policies, Playwright-style locators w/ occlusion detection, semantic tab.find(), viewport emulation, hidden-injection filtering, extract(), selectOption(), WebMCP discover/call, waitFor, Markdown content(), setInputFiles, frames/evalInFrame, redacted network(), JS dialogs, SoM, 2x zoom).
-- Security & Diagnostics: Prompt-injection warnings, LoopGuard runaway loop circuit-breaker, unified ActionLog, offline HTML TraceRecorder (trace.exportHtml), and AntiGravity Control Deck MCP App (cua_status).
-Batch inspect -> act -> wait -> AX diff sequences inside a single cua_exec call rather than issuing one tool call per click.`;
+const MCP_INSTRUCTIONS = `AGY Computer Use (agy_cua v0.8) provides a persistent JavaScript REPL (cua_exec) with:
+- desktop.*: macOS native apps (getState/getApp, AX trees w/ interactiveOnly & stale-ref self-healing, Vision OCR + clickText, multi-display, window framing, menu bar, CGEvent w/ restoreCursor + postToPid, ScreenCaptureKit + SoM + 2x zoom, floating HUD + click ripple + Esc/human takeover guard, sensitive-app policy).
+- chrome.*: Real Chrome via AGY Chrome Bridge MV3 extension or CDP fallback (nameSession tab grouping, fail-closed claimTab + domain read/write policies, turn-scoped tab cleanup w/ markDeliverable/markHandoff, auto-emitting tab.ax.write/paste/selectText/press-duration, Playwright locators w/ filter/last/selectOption/occlusion detection, semantic tab.find(), viewport emulation, extract(), WebMCP discover/call, Markdown content(), setInputFiles, frames, network(), JS dialogs).
+- docs.* / help(topic) & trace.*: Built-in policy/confirmation topic docs, injection & LoopGuard protection, unified ActionLog, offline HTML TraceRecorder (trace.exportHtml), and AntiGravity Control Deck MCP App (cua_status).
+Batch inspect -> act -> wait -> tab.ax.write() sequences inside a single cua_exec call rather than issuing one tool call per click.`;
 
 export interface CuaRuntime {
   server: McpServer;
@@ -178,6 +116,8 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     traceRecorder,
     onInjectionWarning
   );
+
+  let repl: PersistentRepl;
   const chromeClient = new ChromeBrowserClient(
     relay,
     cdp,
@@ -186,10 +126,17 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     actionLog,
     loopGuard,
     traceRecorder,
-    onInjectionWarning
+    onInjectionWarning,
+    (text) => repl.emitText(text),
+    {
+      readText: async () => (await desktopClient.call<{ text: string }>("clipboard_read")).text,
+      writeText: async (text) => {
+        await desktopClient.call("clipboard_write", { text });
+      },
+    }
   );
 
-  const repl = new PersistentRepl({
+  repl = new PersistentRepl({
     desktop: desktopClient.createReplApi(),
     chrome: chromeClient.createReplApi(),
     trace: {
@@ -197,7 +144,11 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
       clear: () => traceRecorder.clear(),
       exportHtml: (outPath?: string) => traceRecorder.exportHtml(outPath),
     },
-    help: () => REPL_HELP_TEXT,
+    docs: {
+      list: listDocTopics,
+      get: getDocTopic,
+    },
+    help: (topic?: string) => getDocTopic(topic),
   });
 
   const endTurn = async (releaseTabs = false) => {
@@ -215,7 +166,7 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
     ]);
 
     return {
-      version: "0.7.0",
+      version: "0.8.0",
       desktop: desktopStatus,
       displays,
       chrome: chromeStatus,
@@ -234,7 +185,7 @@ export async function createCuaRuntime(options: CreateRuntimeOptions = {}): Prom
   const server = new McpServer(
     {
       name: "agy-computer-use",
-      version: "0.7.0",
+      version: "0.8.0",
     },
     {
       instructions: MCP_INSTRUCTIONS,

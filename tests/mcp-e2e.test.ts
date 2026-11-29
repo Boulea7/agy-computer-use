@@ -74,7 +74,7 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
         traceStats: { totalSteps: number };
       };
     };
-    assert.equal(statusJson.version, "0.7.0");
+    assert.equal(statusJson.version, "0.8.0");
     assert.equal(typeof statusJson.desktop.axTrusted, "boolean");
     assert.equal(typeof statusJson.desktop.guardTakeover, "boolean");
     assert.ok(statusJson.desktop.osVersion.length > 0);
@@ -82,19 +82,23 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
     assert.equal(statusJson.safety.loopGuard.maxActionsPerExec, 120);
 
     const structuredStatus = (statusRes as { structuredContent?: { version?: string } }).structuredContent;
-    assert.equal(structuredStatus?.version, "0.7.0");
+    assert.equal(structuredStatus?.version, "0.8.0");
 
-    // Live Swift bridge execution + abort flag + multi-display + OCR + trace stats + REPL persistence across turns.
+    // Live Swift bridge execution + abort flag + getState/getApp + docs/help + OCR + trace stats + REPL persistence across turns.
     const exec1 = await client.callTool({
       name: "cua_exec",
       arguments: {
         code: `
           await desktop.clearAbort();
           const st = await desktop.status();
+          const fullState = await desktop.getState();
           const abortCheck = await desktop.isAborted();
           const displays = await desktop.listDisplays();
           const apps = await desktop.listApps();
           const wins = await desktop.listWindows();
+          const matchedApp = apps.length > 0 ? await desktop.getApp(apps[0].name) : null;
+          const docTopics = docs.list();
+          const tabDoc = help("tab-cleanup");
           let menuApp = null;
           let ocrItems = -1;
           let ocrElapsedMs = -1;
@@ -119,6 +123,10 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
           const trStats = trace.stats();
           ({
             axTrusted: st.axTrusted,
+            hasFullStateApps: Array.isArray(fullState.apps),
+            matchedFirstApp: Boolean(matchedApp && matchedApp.app),
+            hasTabCleanupDoc: tabDoc.includes("markDeliverable"),
+            docTopicCount: docTopics.length,
             aborted: abortCheck.aborted,
             displayCount: displays.length,
             appCount: apps.length,
@@ -135,6 +143,8 @@ test("MCP stdio server end-to-end executes cua_status, cua_exec against live mac
     });
     const text1 = getFirstText(exec1);
     assert.match(text1, /"appCount":/);
+    assert.match(text1, /"hasFullStateApps": true/);
+    assert.match(text1, /"hasTabCleanupDoc": true/);
     assert.match(text1, /"aborted": false/);
     assert.match(text1, /"displayCount": \d+/);
 

@@ -1,3 +1,5 @@
+import { parseCdpKeyChord } from "./keys.js";
+
 export type CdpSendFn = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
 export type CaptureClipFn = (rect: {
   x: number;
@@ -10,7 +12,7 @@ export type CaptureClipFn = (rect: {
 }) => Promise<{ filepath: string; mimeType: string; base64: string }>;
 
 export interface LocatorStep {
-  kind: "css" | "role" | "text" | "label" | "placeholder" | "testId";
+  kind: "css" | "role" | "text" | "label" | "placeholder" | "testId" | "filter";
   selector?: string;
   role?: string;
   name?: string;
@@ -169,6 +171,10 @@ const PAGE_RESOLVER_SCRIPT = `((query) => {
         for (const el of queryAllDeep(root, "[data-testid]")) {
           if (el.getAttribute("data-testid") === step.text) push(el);
         }
+      } else if (step.kind === "filter") {
+        if (root !== document && (!step.text || matchesText(root.innerText || root.textContent || "", step.text, Boolean(step.exact)))) {
+          push(root);
+        }
       }
     }
     return out;
@@ -179,7 +185,8 @@ const PAGE_RESOLVER_SCRIPT = `((query) => {
     current = applyStep(current, step);
   }
   if (typeof query.index === "number") {
-    current = current[query.index] ? [current[query.index]] : [];
+    const resolvedIdx = query.index < 0 ? current.length + query.index : query.index;
+    current = resolvedIdx >= 0 && current[resolvedIdx] ? [current[resolvedIdx]] : [];
   }
   return { current, isVisible, norm };
 })`;
@@ -236,8 +243,16 @@ export class TabLocator {
     return new TabLocator(this.sendCdp, { ...this.query, index: 0 }, this.afterActionSettle, this.captureClip, this.hooks);
   }
 
+  last(): TabLocator {
+    return new TabLocator(this.sendCdp, { ...this.query, index: -1 }, this.afterActionSettle, this.captureClip, this.hooks);
+  }
+
   nth(index: number): TabLocator {
     return new TabLocator(this.sendCdp, { ...this.query, index }, this.afterActionSettle, this.captureClip, this.hooks);
+  }
+
+  filter(opts: { hasText?: string; exact?: boolean }): TabLocator {
+    return this.chain({ kind: "filter", text: opts.hasText, exact: opts.exact });
   }
 
   private describe(): string {
@@ -314,6 +329,24 @@ export class TabLocator {
       `(els, { norm }) => {
         if (!els.length) throw new Error(${JSON.stringify(`Locator matched 0 elements: ${this.describe()}`)});
         return norm(els[0].innerText || els[0].textContent || "");
+      }`
+    );
+  }
+
+  async innerText(): Promise<string> {
+    return await this.evalOnMatches<string>(
+      `(els) => {
+        if (!els.length) throw new Error(${JSON.stringify(`Locator matched 0 elements: ${this.describe()}`)});
+        return String(els[0].innerText ?? els[0].textContent ?? "").trim();
+      }`
+    );
+  }
+
+  async isEnabled(): Promise<boolean> {
+    return await this.evalOnMatches<boolean>(
+      `(els) => {
+        if (!els.length) return false;
+        return !els[0].disabled && els[0].getAttribute("aria-disabled") !== "true";
       }`
     );
   }
@@ -557,6 +590,98 @@ export class TabLocator {
     );
     if (checked) {
       await this.click();
+    }
+  }
+
+  async setChecked(checked: boolean): Promise<void> {
+    if (checked) {
+      await this.check();
+    } else {
+      await this.uncheck();
+    }
+  }
+
+  async dblclick(opts: { button?: "left" | "right" | "middle"; settleMs?: number; force?: boolean } = {}) {
+    return await this.click({ ...opts, clickCount: 2 });
+  }
+
+  async press(chord: string, opts: { settleMs?: number } = {}): Promise<{ pressed: string }> {
+    const target = this.describe();
+    const start = Date.now();
+    this.hooks?.onBeforeWrite?.("locator.press", target);
+    try {
+      await this.waitFor({ state: "visible", timeoutMs: 5_000 }).catch(() => {});
+      const objectId = await this.resolveSingleObjectId();
+      await this.sendCdp("DOM.focus", { objectId }).catch(() => {});
+      const { key, code, keyCode, modifiers } = parseCdpKeyChord(chord);
+      await this.sendCdp("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key,
+        code,
+        windowsVirtualKeyCode: keyCode,
+        nativeVirtualKeyCode: keyCode,
+        modifiers,
+      });
+      await this.sendCdp("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key,
+        code,
+        windowsVirtualKeyCode: keyCode,
+        nativeVirtualKeyCode: keyCode,
+        modifiers,
+      });
+      await this.afterActionSettle(opts.settleMs);
+      this.hooks?.onAfterWrite?.("locator.press", target, true, Date.now() - start);
+      return { pressed: chord };
+    } catch (err) {
+      this.hooks?.onAfterWrite?.("locator.press", target, false, Date.now() - start, (err as Error).message);
+      throw err;
+    }
+  }
+
+  async selectOption(valueOrLabel: string, opts: { settleMs?: number } = {}) {
+    const target = this.describe();
+    const start = Date.now();
+    this.hooks?.onBeforeWrite?.("locator.selectOption", target);
+    try {
+      await this.waitFor({ state: "visible", timeoutMs: 5_000 }).catch(() => {});
+      const objectId = await this.resolveSingleObjectId();
+      const res = (await this.sendCdp("Runtime.callFunctionOn", {
+        objectId,
+        arguments: [{ value: valueOrLabel }],
+        returnByValue: true,
+        functionDeclaration: `function(targetVal) {
+          const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+          const options = Array.from(this.options || []);
+          const match = options.find((o) => o.value === targetVal)
+            || options.find((o) => norm(o.textContent) === norm(targetVal))
+            || options.find((o) => norm(o.textContent).toLowerCase().includes(norm(targetVal).toLowerCase()));
+          if (!match) {
+            throw new Error("Option not found: " + targetVal);
+          }
+          this.value = match.value;
+          match.selected = true;
+          this.dispatchEvent(new Event("input", { bubbles: true }));
+          this.dispatchEvent(new Event("change", { bubbles: true }));
+          return { value: match.value, text: norm(match.textContent) };
+        }`,
+      })) as {
+        result?: { value?: { value: string; text: string } };
+        exceptionDetails?: { text?: string; exception?: { description?: string } };
+      };
+      if (res.exceptionDetails) {
+        throw new Error(
+          res.exceptionDetails.exception?.description ??
+            res.exceptionDetails.text ??
+            `selectOption failed on ${target}`
+        );
+      }
+      await this.afterActionSettle(opts.settleMs);
+      this.hooks?.onAfterWrite?.("locator.selectOption", target, true, Date.now() - start);
+      return res.result?.value;
+    } catch (err) {
+      this.hooks?.onAfterWrite?.("locator.selectOption", target, false, Date.now() - start, (err as Error).message);
+      throw err;
     }
   }
 }

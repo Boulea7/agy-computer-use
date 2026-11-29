@@ -1,6 +1,7 @@
 import vm from "node:vm";
 import * as acorn from "acorn";
 import type { ImageOutput, ReplExecutionResult } from "../types.js";
+import { getDocTopic, listDocTopics } from "./docs-catalog.js";
 import { redactSensitiveText } from "./safety.js";
 
 const MAX_OUTPUT_CHARS = 60_000;
@@ -114,7 +115,11 @@ export interface ReplBuiltins {
   desktop: unknown;
   chrome: unknown;
   trace?: unknown;
-  help: () => string;
+  docs?: {
+    list: () => string[];
+    get: (topic?: string) => string;
+  };
+  help: (topic?: string) => string;
 }
 
 export class PersistentRepl {
@@ -128,11 +133,14 @@ export class PersistentRepl {
     this.context = this.createFreshContext();
   }
 
+  /** Append sanitized diagnostic or auto-emitted AX output to the current turn buffer. */
+  emitText(chunk: string): void {
+    const clean = redactSensitiveText(chunk);
+    this.textBuffer.push(clean);
+  }
+
   private createFreshContext(): vm.Context {
-    const appendText = (chunk: string) => {
-      const clean = redactSensitiveText(chunk);
-      this.textBuffer.push(clean);
-    };
+    const appendText = (chunk: string) => this.emitText(chunk);
 
     const appendImage = (img: ImageOutput | { base64: string; mimeType?: string; filepath?: string; label?: string }) => {
       if (!img || typeof img.base64 !== "string" || img.base64.length === 0) {
@@ -146,16 +154,23 @@ export class PersistentRepl {
       });
     };
 
+    const docsApi = this.builtins.docs ?? {
+      list: listDocTopics,
+      get: getDocTopic,
+    };
+
     const sandbox: Record<string, unknown> = {
       desktop: this.builtins.desktop,
       chrome: this.builtins.chrome,
       trace: this.builtins.trace,
+      docs: docsApi,
       help: this.builtins.help,
       sleep: (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(ms, 30_000)))),
       emitText: (value: unknown) => {
         appendText(typeof value === "string" ? value : formatReplValue(value));
       },
       emitImage: appendImage,
+      display: appendImage,
       console: {
         log: (...args: unknown[]) => appendText(args.map(formatReplValue).join(" ")),
         info: (...args: unknown[]) => appendText(args.map(formatReplValue).join(" ")),
@@ -184,10 +199,12 @@ export class PersistentRepl {
       "desktop",
       "chrome",
       "trace",
+      "docs",
       "help",
       "sleep",
       "emitText",
       "emitImage",
+      "display",
       "console",
       "setTimeout",
       "clearTimeout",

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { getSocketsDir, pruneStaleControlSockets } from "../core/ipc-control.js";
 import { getPairingFilePath, loadOrCreatePairingConfig } from "../chrome/pairing.js";
 import { resolveBridgeBinaryPath } from "../desktop/macos-client.js";
@@ -16,8 +17,7 @@ function findInPath(cmd: string): string | null {
   }
 }
 
-async function runDoctor() {
-  const showToken = process.argv.includes("--show-token");
+export async function runDoctor(showToken = process.argv.includes("--show-token")) {
   const checks: Record<string, unknown> = {};
 
   // 1. Native Swift binary + TCC status
@@ -133,7 +133,19 @@ async function runDoctor() {
   console.log(JSON.stringify(checks, null, 2));
 }
 
-runDoctor().catch((err) => {
-  console.error("Doctor failed:", err);
-  process.exit(1);
-});
+function isDirectInvocation(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectInvocation()) {
+  runDoctor().catch((err) => {
+    console.error("Doctor failed:", err);
+    process.exit(1);
+  });
+}

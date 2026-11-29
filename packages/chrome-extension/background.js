@@ -53,6 +53,10 @@ let lastError = "";
 let reconnectDelayMs = 1500;
 let reconnectTimer = null;
 let pingTimer = null;
+let lastPongAt = 0;
+let sessionGroupTitle = "AGY";
+/** @type {Map<number, number>} */
+const sessionGroupIds = new Map();
 
 /** @type {Map<number, { url: string; title: string; logs: Array<{ ts: string; source: string; level: string; text: string }>; dialog: { type: string; message: string; defaultPrompt?: string; url?: string } | null }>} */
 const claimedTabs = new Map();
@@ -152,6 +156,7 @@ async function connect() {
       connectionState = "connected";
       lastError = "";
       reconnectDelayMs = 1500;
+      lastPongAt = Date.now();
       socket.send(
         JSON.stringify({
           type: "hello",
@@ -166,6 +171,10 @@ async function connect() {
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) {
+          if (lastPongAt > 0 && Date.now() - lastPongAt > 50_000) {
+            socket.close(4001, "Heartbeat timeout");
+            return;
+          }
           socket.send(JSON.stringify({ type: "ping", ts: Date.now() }));
         }
       }, 20000);
@@ -206,6 +215,10 @@ async function handleRelayMessage(socket, raw) {
   try {
     msg = JSON.parse(String(raw));
   } catch {
+    return;
+  }
+  if (msg.type === "pong") {
+    lastPongAt = Date.now();
     return;
   }
   if (msg.type !== "req" || !msg.id || !msg.method) return;
@@ -318,6 +331,27 @@ async function dispatchRpc(method, params) {
       return { tabId, windowId: tab.windowId, title: tab.title || "", url: tab.url || "" };
     }
 
+    case "nameSession": {
+      const raw = typeof params.name === "string" ? params.name.trim().slice(0, 32) : "";
+      sessionGroupTitle = raw || "AGY";
+      for (const [winId, gid] of sessionGroupIds.entries()) {
+        try {
+          await chrome.tabGroups.update(gid, { title: sessionGroupTitle });
+        } catch {
+          sessionGroupIds.delete(winId);
+        }
+      }
+      return { sessionName: sessionGroupTitle };
+    }
+
+    case "setBadgeNotice": {
+      const text = typeof params.text === "string" ? params.text.slice(0, 4) : "USER";
+      const color = typeof params.color === "string" ? params.color : "#DC2626";
+      await chrome.action.setBadgeText({ text });
+      await chrome.action.setBadgeBackgroundColor({ color });
+      return { ok: true, badge: text };
+    }
+
     case "newTab": {
       const targetUrl = typeof params.url === "string" && params.url ? params.url : "about:blank";
       const active = params.active !== false;
@@ -329,13 +363,26 @@ async function dispatchRpc(method, params) {
         throw new Error("Failed to create Chrome tab");
       }
       try {
-        const groups = await chrome.tabGroups.query({ title: "AGY" });
-        const existingGroup = groups.find((g) => g.windowId === created.windowId);
-        if (existingGroup) {
-          await chrome.tabs.group({ tabIds: [created.id], groupId: existingGroup.id });
-        } else {
-          const gid = await chrome.tabs.group({ tabIds: [created.id] });
-          await chrome.tabGroups.update(gid, { title: "AGY", color: "blue" });
+        let grouped = false;
+        const knownGid = sessionGroupIds.get(created.windowId);
+        if (typeof knownGid === "number") {
+          try {
+            await chrome.tabs.group({ tabIds: [created.id], groupId: knownGid });
+            grouped = true;
+          } catch {
+            sessionGroupIds.delete(created.windowId);
+          }
+        }
+        if (!grouped) {
+          const groups = await chrome.tabGroups.query({ title: sessionGroupTitle, windowId: created.windowId });
+          if (groups[0]) {
+            await chrome.tabs.group({ tabIds: [created.id], groupId: groups[0].id });
+            sessionGroupIds.set(created.windowId, groups[0].id);
+          } else {
+            const gid = await chrome.tabs.group({ tabIds: [created.id] });
+            await chrome.tabGroups.update(gid, { title: sessionGroupTitle, color: "blue" });
+            sessionGroupIds.set(created.windowId, gid);
+          }
         }
       } catch {
         // Tab grouping is best-effort across Chromium derivatives.
@@ -504,6 +551,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === KEEPALIVE_ALARM) {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       void connect();
+    } else if (lastPongAt > 0 && Date.now() - lastPongAt > 50_000) {
+      ws.close(4001, "Heartbeat timeout");
     } else {
       ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
     }
@@ -529,6 +578,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         lastError,
         port: cfg.port,
         hasToken: Boolean(cfg.token),
+        sessionName: sessionGroupTitle,
         claimedTabs: tabs,
       });
       return;

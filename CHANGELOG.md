@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-11-29
+
+### Added & Refactored (Codex-Parity & Structural Reorganization)
+- **Built-in Topic Docs Catalog & REPL Ergonomics (`src/core/docs-catalog.ts`, `src/core/repl.ts`)**:
+  - Added indexed runtime playbooks (`overview`, `accessibility`, `tab-cleanup`, `confirmations`, `interruption`, `screenshots`, `safety`, `webmcp`, `desktop`), encoding the 4-tier Action Confirmation Friction Policy, turn-scoped tab cleanup discipline, and natural interruption reporting via `docs.list()`, `docs.get(topic)`, and `help(topic)`.
+  - Added `display(shot)` image attachment alias and `PersistentRepl.emitText()` hook for auto-emitting `tab.ax.write()`.
+- **Codex Chrome Lifecycle, Extension Hardening & `tab.ax.*` / Locator Parity**:
+  - **Turn-Scoped Tab Cleanup & Session Naming (`src/chrome/browser-client.ts`, `tab-session.ts`, `packages/chrome-extension/background.js`)**: Tracks `origin` (`"user"` | `"agent"`) and turn-scoped marks (`tab.markDeliverable()`, `tab.markHandoff()`, `tab.requestUserTakeover()`); `endTurn(false)` closes unmarked temporary agent tabs, releases deliverable/user tabs open, and preserves handoff tabs across one turn. Added `chrome.nameSession(name)` synced to Chrome tab group titles, 50s pong-timeout WebSocket auto-recovery, and XSS-safe DOM rendering in `popup.js`.
+  - **Modular Chrome Layer (`src/chrome/tab-ax.ts`, `tab-media.ts`, `locators.ts`)**: Split `tab-session.ts` media & AX subsystems into dedicated modules; added `tab.ax.get()`, auto-emitting `tab.ax.write()`, `tab.ax.paste()`, `tab.ax.selectText()`, `duration` holds on `click()`/`pressKey()`, `disableDiffing` alias, `tab.url()`, `tab.title()`, `tab.waitForURL()`, `tab.waitForLoadState()`, `tab.clipboard`, plus `.last()`, `.filter({ hasText })`, `.innerText()`, `.isEnabled()`, `.dblclick()`, `.press()`, `.selectOption()`, and `.setChecked()` on `TabLocator`.
+- **macOS Transport Split & Convenience Helpers (`src/desktop/bridge-transport.ts`, `macos-client.ts`)**:
+  - Extracted `MacOSBridgeTransport` process/NDJSON layer and added `desktop.getState()`, `desktop.getApp(nameOrBundle)`, and `disableDiffing` alias.
+- **Unified `agy-cua` CLI & Control Deck Upgrade (`src/cli/agy-cua.ts`, `src/ui/`)**:
+  - Added `agy-cua` CLI entrypoint (`status`, `doctor`, `policy --init`, `traces`, `version`, `help`) alongside Control Deck display of `chrome.sessionName` and tab `origin`/`turnMark` badges.
+- **Verification**: Expanded test suite to 30 tests (`tests/v08-codex-parity.test.ts` + updated `chrome-cdp-real.test.ts` & `mcp-e2e.test.ts`); 30/30 passing.
+
 ## [0.7.0] - 2026-11-26
 
 ### Added & Improved

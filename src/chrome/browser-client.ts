@@ -14,6 +14,7 @@ export class ChromeBrowserClient {
   private readonly cdpTargetIdToNumeric = new Map<string, number>();
   private readonly numericToCdpTargetId = new Map<number, string>();
   private nextSyntheticTabId = 100_000;
+  private sessionName = "AGY";
 
   constructor(
     private readonly relay: ChromeRelayServer,
@@ -23,7 +24,12 @@ export class ChromeBrowserClient {
     private readonly actionLog?: ActionLog,
     private readonly loopGuard?: LoopGuard,
     private readonly traceRecorder?: TraceRecorder,
-    private readonly onInjectionWarning?: (msg: string) => void
+    private readonly onInjectionWarning?: (msg: string) => void,
+    private readonly onEmitText?: (text: string) => void,
+    private readonly clipboard?: {
+      readText: () => Promise<string>;
+      writeText: (text: string) => Promise<void>;
+    }
   ) {
     this.relay.onEvent((event, data) => {
       if ((event === "tabDetached" || event === "tabClosed") && data && typeof data === "object") {
@@ -51,12 +57,16 @@ export class ChromeBrowserClient {
 
     return {
       backend,
+      sessionName: this.sessionName,
       relay: relayStatus,
       cdpAvailable,
       claimedTabs: [...this.claimed.values()].map((c) => ({
         mode: c.mode,
+        origin: c.origin,
         tabId: c.tabId,
         windowId: c.windowId,
+        url: c.currentUrl,
+        turnMark: c.turnMark ?? null,
       })),
     };
   }
@@ -96,6 +106,8 @@ export class ChromeBrowserClient {
       cdp: this.cdp,
       axDiff: this.axDiff,
       onImage: this.onImage,
+      onEmitText: this.onEmitText,
+      clipboard: this.clipboard,
       actionLog: this.actionLog,
       loopGuard: this.loopGuard,
       traceRecorder: this.traceRecorder,
@@ -157,6 +169,7 @@ export class ChromeBrowserClient {
         const key = `ext:${tabSpec.tabId}`;
         const handle: ClaimedTabHandle = {
           tabKey: key,
+          origin: "user",
           mode: "extension",
           tabId: tabSpec.tabId,
           windowId: match.windowId,
@@ -175,6 +188,7 @@ export class ChromeBrowserClient {
       const key = `cdp:${tabSpec.tabId}`;
       const handle: ClaimedTabHandle = {
         tabKey: key,
+        origin: "user",
         mode: "cdp",
         tabId: tabSpec.tabId,
         cdpTargetId: targetId,
@@ -200,6 +214,7 @@ export class ChromeBrowserClient {
         const key = `ext:${created.tabId}`;
         const handle: ClaimedTabHandle = {
           tabKey: key,
+          origin: "agent",
           mode: "extension",
           tabId: created.tabId,
           windowId: created.windowId,
@@ -218,6 +233,7 @@ export class ChromeBrowserClient {
       const key = `cdp:${numId}`;
       const handle: ClaimedTabHandle = {
         tabKey: key,
+        origin: "agent",
         mode: "cdp",
         tabId: numId,
         cdpTargetId: target.id,
@@ -229,8 +245,18 @@ export class ChromeBrowserClient {
       return this.wrapTab(handle);
     };
 
+    const nameSession = async (name: string) => {
+      const clean = name.trim().slice(0, 32) || "AGY";
+      this.sessionName = clean;
+      if (this.relay.isConnected()) {
+        await this.relay.callExtension("nameSession", { name: clean }).catch(() => {});
+      }
+      return { sessionName: this.sessionName };
+    };
+
     return {
       status: () => this.getStatus(),
+      nameSession,
       history: (limit = 30) => this.actionLog?.list({ surface: "chrome", limit }) ?? [],
       user: {
         openTabs,
@@ -249,16 +275,51 @@ export class ChromeBrowserClient {
   }
 
   async endTurn(releaseTabs = false): Promise<void> {
-    if (this.relay.isConnected()) {
-      await this.relay.callExtension(releaseTabs ? "releaseAll" : "endTurn").catch(() => {});
-    }
     if (releaseTabs) {
+      if (this.relay.isConnected()) {
+        await this.relay.callExtension("releaseAll").catch(() => {});
+      }
       this.cdp.detachAll();
       const keys = [...this.claimed.keys()];
       this.claimed.clear();
       for (const key of keys) {
         this.axDiff.clear(`tab:${key}`);
       }
+      return;
+    }
+
+    // Turn-scoped lifecycle cleanup aligned with Codex:
+    // - Unmarked agent-created tabs close automatically.
+    // - Deliverable agent tabs and unmarked user tabs release and stay open.
+    // - Handoff tabs stay claimed for continuation (turn-scoped mark cleared).
+    for (const [key, h] of [...this.claimed.entries()]) {
+      const mark = h.turnMark;
+      delete h.turnMark;
+
+      if (mark === "handoff") {
+        continue;
+      }
+
+      if (h.origin === "agent" && mark !== "deliverable") {
+        if (h.mode === "extension" && this.relay.isConnected()) {
+          await this.relay.callExtension("closeTab", { tabId: h.tabId }).catch(() => {});
+        } else if (h.cdpTargetId) {
+          await this.cdp.closePage(h.cdpTargetId).catch(() => {});
+        }
+        this.removeClaimed(key);
+        continue;
+      }
+
+      if (h.mode === "extension" && this.relay.isConnected()) {
+        await this.relay.callExtension("releaseTab", { tabId: h.tabId }).catch(() => {});
+      } else if (h.cdpTargetId) {
+        this.cdp.detach(h.cdpTargetId);
+      }
+      this.removeClaimed(key);
+    }
+
+    if (this.relay.isConnected()) {
+      await this.relay.callExtension("endTurn").catch(() => {});
     }
   }
 }

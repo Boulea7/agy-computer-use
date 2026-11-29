@@ -17,6 +17,11 @@ export {
   type CDPAXProperty,
   type CDPAXValue,
 } from "./ax-diff.js";
+export {
+  getDocTopic,
+  listDocTopics,
+  REPL_OVERVIEW_TEXT,
+} from "./docs-catalog.js";
 export { guardUntrustedText, scanUntrustedContent } from "./injection-guard.js";
 export {
   getConfigDir,

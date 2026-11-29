@@ -231,7 +231,18 @@ test("Real Google Chrome headless E2E: claimTab, locators, Shadow DOM, AX diff, 
     const cdp = new DirectCdpClient(launched.cdpUrl);
     const axDiff = new AXDiffStore();
     const actionLog = new ActionLog();
-    const browser = new ChromeBrowserClient(relay, cdp, axDiff, undefined, actionLog);
+    const autoEmittedAx: string[] = [];
+    const browser = new ChromeBrowserClient(
+      relay,
+      cdp,
+      axDiff,
+      undefined,
+      actionLog,
+      undefined,
+      undefined,
+      undefined,
+      (text) => autoEmittedAx.push(text)
+    );
     const api = browser.createReplApi();
 
     const status = await api.status();
@@ -426,6 +437,51 @@ test("Real Google Chrome headless E2E: claimTab, locators, Shadow DOM, AX diff, 
       /readOnlyDomains/
     );
     fs.unlinkSync(policyPath);
+
+    // 10. v0.8 Codex parity: url/title, auto-emitting write() vs silent get(), paste, selectText, duration hold, locator extensions & tab lifecycle marks.
+    assert.equal(await tab.title(), "AGY Chrome E2E Fixture");
+    assert.match(await tab.url(), /127\.0\.0\.1/);
+    await tab.waitForURL("127.0.0.1");
+    await tab.waitForLoadState("complete");
+
+    const beforeEmits = autoEmittedAx.length;
+    await tab.ax.get({ disableDiff: true });
+    assert.equal(autoEmittedAx.length, beforeEmits, "tab.ax.get() must remain silent");
+    await tab.ax.write("state", { disableDiffing: true });
+    assert.equal(autoEmittedAx.length, beforeEmits + 1, "tab.ax.write() must auto-emit AX state");
+
+    const fullForInput = await tab.ax.get({ disableDiff: true });
+    const inputMatch = fullForInput.text.match(/(e\d+)\s+\[textbox\]\s+"Task Name"/);
+    assert.ok(inputMatch, "Expected Task Name textbox ref");
+    const inputRef = inputMatch[1];
+
+    await tab.ax.setValue(inputRef, "alpha beta gamma");
+    const selRes = await tab.ax.selectText(inputRef, "beta", {
+      prefix: "alpha ",
+      suffix: " gamma",
+      selectionType: "select",
+    });
+    assert.equal(selRes?.start, 6);
+    assert.equal(selRes?.end, 10);
+    await tab.ax.paste(inputRef, "DELTA");
+    const inputAfterPaste = await tab.eval<string>("document.getElementById('task-input').value");
+    assert.equal(inputAfterPaste, "alpha DELTA gamma");
+    await tab.ax.pressKey(inputRef, "End", { duration: 0.03 });
+    const healBtnMatch = fullForInput.text.match(/(e\d+)\s+\[button\]\s+"Heal Target"/);
+    assert.ok(healBtnMatch, "Expected Heal Target button ref in fresh snapshot");
+    await tab.ax.click(healBtnMatch[1], { duration: 0.04 });
+
+    assert.equal(await tab.locator("#task-list li").filter({ hasText: "Ship v0.2" }).count(), 1);
+    const lastLi = await tab.locator("#task-list li").last().innerText();
+    assert.equal(lastLi, "Ship v0.2");
+    assert.equal(await tab.getByRole("button", { name: "Add Task" }).isEnabled(), true);
+    await tab.locator("#env-select").selectOption("Development");
+    assert.equal(await tab.eval<string>("document.getElementById('env-select').value"), "dev");
+
+    assert.equal(tab.markDeliverable().turnMark, "deliverable");
+    assert.equal(tab.markHandoff().turnMark, "handoff");
+    const takeover = await tab.requestUserTakeover("Manual review check");
+    assert.equal(takeover.takeoverRequested, true);
 
     await browser.endTurn(true);
   } finally {
