@@ -1,29 +1,49 @@
 # agy-computer-use
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Platform: macOS arm64](https://img.shields.io/badge/macOS-14.0%2B%20(arm64)-000000.svg)](native/macos-bridge/Package.swift)
-[![Swift 6](https://img.shields.io/badge/Swift-6-F05138.svg)](native/macos-bridge/Package.swift)
-[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](package.json)
-[![Tests: 30 passed](https://img.shields.io/badge/tests-30%20passed-brightgreen.svg)](tests/)
-[![CI](https://github.com/Boulea7/agy-computer-use/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+简体中文 · [繁體中文](docs/README_ZH-TW.md) · [English](docs/README_EN.md) · [日本語](docs/README_JA.md) · [Русский](docs/README_RU.md)
 
-语言：[`English`](docs/README_EN.md) · [`繁體中文`](docs/README_ZH-TW.md) · [`日本語`](docs/README_JA.md)
+[![CI](https://github.com/Boulea7/agy-computer-use/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml) · [MIT](LICENSE) · [macOS 14+](native/macos-bridge/Package.swift) · [Node.js 20+](package.json)
 
-> 100% 洁净室开源的 **macOS 原生桌面 + 真实 Chrome 浏览器 Computer Use 运行时** 与 **Google AntiGravity 深度适配插件**。
->
-> 把 **OpenAI Codex 最新规范的持久 JS REPL（自动回显 `tab.ax.write()`、回合级标签清理、4 级确认策略、`help(topic)`）**、**Peekaboo / cua-driver 的 Swift 原生引擎 + Apple Vision OCR**、**Claude Code 的高分局部 `zoom`**、**`agent-browser` / `Midscene` 级防护与离线轨迹回放** 以及 **AntiGravity Control Deck（MCP App）** 融合进极简 **4 个模型工具** 中。
+通过同一个 MCP 会话读取 macOS 窗口和 Chrome 页面。可以先用辅助功能树（AX）找到控件，再用 Apple Vision OCR 读取自绘区域。持久 JavaScript 环境会保留变量，方便下一次调用复用窗口和标签页。
 
----
+## 构建与接入
 
-## 为什么做这个项目？
+需要 macOS 14+、Xcode 命令行工具、Swift 5.10+、Node.js 20+ 和 npm。仅使用桌面功能可不装 Chrome。运行完整测试 `npm run test:ts` 需要在 `/Applications` 安装 Google Chrome。
 
-对比目前主流方案的真实差距：
+```bash
+git clone https://github.com/Boulea7/agy-computer-use.git
+cd agy-computer-use
+npm ci
+npm run build
+```
 
-- **AntiGravity 内置 `browser` 子代理**：只有隔离网页，**没有 macOS 桌面（Any-App）控制**；剥离 Cookie/Authorization 无法接管日常登录态；缺少持久 REPL 批处理、增量 AX Diff、Vision OCR、离线回放与高分 `zoom`。
-- **开源单点工具（`Peekaboo`、`cua-driver`、`agent-browser`、`Stagehand`、`Midscene`）**：各自补全了局部 OS 或网页原语，但桌面与浏览器割裂，或缺少端到端防护闭环与统一状态面板。
-- **`agy-computer-use` v0.8**：在统一 `cua_exec` 持久 JS REPL 内融合 `desktop.*`、`chrome.*`、`trace.*` 与 `docs.*`，对齐 Codex 原语（`nameSession`、`markDeliverable`/`markHandoff`、`tab.ax.get`/`write`/`paste`/`selectText`/`duration`、`desktop.getState`/`getApp`、`agy-cua` CLI），同时保留多层安全护栏、网页遮挡探测、`interactiveOnly` 压缩与 HTML 回放。
+> [提交 `45b91c8` 的构建记录](https://github.com/Boulea7/agy-computer-use/actions/runs/46279116100/job/141397026137)显示，Swift 编译器在原生桥接程序入口报出 `@main` 冲突。请确认构建成功后再接入客户端。发行包未包含文档时，可阅读[在线文档](https://github.com/Boulea7/agy-computer-use/tree/main/docs)。
 
-### 本机实测 Benchmark（`npm run bench`）
+1. **选择客户端**。AntiGravity 用户运行 `npm run install:agy`，插件会写入 `~/.gemini/config/plugins/agy-computer-use/`。其他 MCP 客户端以 stdio 启动 `node`，参数为仓库中 `dist/index.js` 的绝对路径。保留构建目录。
+2. **按需授权**。在系统设置的「隐私与安全性」中，按提示为对应应用开启辅助功能。截图、缩放和 OCR 还需要录屏权限。
+3. **可选的 Chrome 配对**。启动 MCP 服务，在 `chrome://extensions` 开启开发者模式，加载已解压的 [AGY Chrome Bridge](packages/chrome-extension/)。把下方的 ID 替换成扩展 ID，执行后在弹窗点击 **Auto-Pair**，确认显示 **Connected**。
+
+```bash
+npm run pair:chrome -- --extension-id YOUR_EXTENSION_ID
+```
+
+## 首次验证
+
+运行 `npm run doctor`，检查 `swiftBinary.ok` 和 `replSelfTest.ok` 均为 `true`。如果 `macosPermissions.axTrusted` 为 `false`，请检查辅助功能权限。仅全局安装 AntiGravity 插件时才需要核对 `antigravityPlugin.installed`。
+
+在客户端调用 `cua_status`，再把下面的代码传入 `cua_exec` 的 `code` 字段。结果包含窗口数量和浏览器连接状态，无需打开网页。
+
+```js
+emitText({ windows: (await desktop.listWindows()).length, backend: (await chrome.status()).backend })
+```
+
+使用扩展时，`backend` 应为 `extension`。`cdp` 表示直连浏览器，`disconnected` 表示未连接。
+
+用 `cua_reset` 清空变量和差异缓存。调用 `cua_end_turn` 前，对需要保留的结果页调用 `tab.markDeliverable()`，需要人工接手的页面用 `tab.markHandoff()`。默认清理未标记的临时代理标签页。只连接受信任的客户端，分享轨迹前检查是否含有私人信息。
+
+[安装与排错](docs/INSTALLATION.md) · [操作示例](docs/EXAMPLES.md) · [架构](docs/ARCHITECTURE.md) · [多客户端](docs/ANTIGRAVITY_SURFACES.md) · [模块索引](docs/PROJECT_INDEX.md) · [基准对比](docs/COMPARISON.md) · [调研报告](docs/RESEARCH_REPORT.md) · [变更日志](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [安全](SECURITY.md) · [隐私](PRIVACY.md) · [作者](AUTHORS.md)
+
+## 本机实测 Benchmark（`npm run bench`）
 
 > 实测环境：macOS 27.0.1 (`arm64`) · Node.js `v26.13.1` · Google Chrome 158（40 行交互式 SaaS 仪表盘夹具 + live Antigravity 窗口）
 
@@ -53,7 +73,7 @@
 
 ### 2. 真实 Chrome 控制（`chrome.*` -> MV3 扩展 / Direct CDP 双模）
 - **保留真实登录态、会话分组与回合生命周期**：[AGY Chrome Bridge](packages/chrome-extension/manifest.json) 通过 `127.0.0.1:18792`（256-bit Token + **Native Messaging 自动配对** + 50s 心跳超时重连 + `chrome.nameSession` 标签组命名 + `{ active: false }` 后台建页）接管日常 Chrome；`endTurn(false)` 自动关闭未标记的临时 Agent 标签页、保留并释放 `markDeliverable()` / 用户标签页、保留 `markHandoff()` / `requestUserTakeover()` 交接页。
-- **Codex + Playwright + Agent-Browser + WebMCP 级 Tab API**：`tab.ax.write()` 自动回显、`tab.ax.get()`、`paste()`、`selectText()`、`click`/`pressKey` `duration` 长按与失效引用自愈、`tab.find()`、`tab.locator`（`.last()`/`.filter({ hasText })`/`.innerText()`/`.isEnabled()`/`.selectOption()`/`.setChecked()`/`.dblclick()`/`.press()` + 4 象限 `elementFromPoint` 遮挡探测）、`tab.setViewport()`、`tab.url()`/`title()`/`waitForURL()`/`waitForLoadState()`、`tab.extract()`、`tab.webmcp()`、`tab.clipboard`、`tab.setInputFiles()`、`tab.frames()`、`tab.network()`、JS 弹窗与 Web SoM / `zoom`。
+- **标签页 API**：`tab.ax.write()` 自动回显、`tab.ax.get()`、`paste()`、`selectText()`、`click`/`pressKey` `duration` 长按与失效引用自愈、`tab.find()`、`tab.locator`（`.last()`/`.filter({ hasText })`/`.innerText()`/`.isEnabled()`/`.selectOption()`/`.setChecked()`/`.dblclick()`/`.press()` + 4 象限 `elementFromPoint` 遮挡探测）、`tab.setViewport()`、`tab.url()`/`title()`/`waitForURL()`/`waitForLoadState()`、`tab.extract()`、`tab.webmcp()`、`tab.clipboard`、`tab.setInputFiles()`、`tab.frames()`、`tab.network()`、JS 弹窗与 Web SoM / `zoom`。
 
 ### 3. 安全闭环、离线轨迹回放、统一 CLI 与 Control Deck（`v0.8`）
 - **4 级确认策略 + 防注入 + 域名策略 + `LoopGuard`**：内置 `help("confirmations")` / `docs.get(topic)` 专题手册；自动剥离并警告 Web/AX/OCR 提示注入；`policy.json` 通配符域名读写策略与敏感密码库隔离；`LoopGuard` 限制单轮 120 步并拦截连续失败/停滞。
@@ -77,82 +97,12 @@ AntiGravity / Claude Code / Codex / Cursor / CLI (`agy-cua`)
 
 ---
 
-## 快速开始
-
-```bash
-# 1. 克隆并构建原生 Swift 桥接 + .app + TypeScript
-git clone https://github.com/Boulea7/agy-computer-use.git
-cd agy-computer-use
-npm install
-npm run build
-
-# 2. 运行全量测试（包含真实无头 Chrome 158 端到端测试）
-npm run test:ts
-
-# 3. 安装为 AntiGravity 原生插件并自检
-npm run install:agy
-npm run doctor
-```
-
-<details>
-<summary><strong>让本地 Agent 自动完成安装与检查</strong>（复制下方提示词给 AntiGravity / Claude Code / Codex）</summary>
-
-```text
-请帮我检查并安装本机 agy-computer-use 插件：
-1. 检查前置环境：node >= 20、swift >= 5.10。
-2. 在仓库目录运行 `npm install && npm run build && npm run test:ts` 确认 30 项测试全部通过。
-3. 运行 `npm run install:agy` 将插件安装到 `~/.gemini/config/plugins/agy-computer-use/`（不要手动修改 `config.json`）。
-4. 运行 `npm run doctor`，把检查结果（`swiftBinary`、`macosPermissions`、`antigravityPlugin`）贴给我。
-5. 如果需要启用真实 Chrome 扩展自动配对，再指引我在 `chrome://extensions` 加载 `packages/chrome-extension/` 后执行 `npm run pair:chrome -- --extension-id <id>`。
-```
-
-</details>
-
-### 启用 macOS TCC 权限与 Chrome 扩展（可选）
-
-1. **macOS 系统权限**：在 **系统设置 -> 隐私与安全性** 中为宿主终端 / AntiGravity 授予 **辅助功能**（必需）及 **屏幕与系统音频录制**（仅截图/SoM/Zoom 需要）。
-2. **Chrome 扩展免复制配对**：
-   - Chrome 打开 `chrome://extensions` -> 开启**开发者模式** -> **加载已解压的扩展程序** -> 选择 [packages/chrome-extension](packages/chrome-extension/)；
-   - 复制扩展弹窗显示的 32 位 Extension ID，运行：
-     ```bash
-     npm run pair:chrome -- --extension-id <your-extension-id>
-     ```
-   - 回到扩展弹窗点击 **Auto-Pair** 即可自动连接。
-
 ### 其他 MCP 客户端接入
 
 - **Claude Code**：`claude mcp add agy_cua -s user --transport stdio -- node /ABSOLUTE/PATH/TO/agy-computer-use/dist/index.js`
 - **Codex CLI**：在 `~/.codex/config.toml` 增加 `[mcp_servers.agy_cua]` 指向 `node` 与 `dist/index.js`
 
 详细步骤与排错见 [INSTALLATION.md](docs/INSTALLATION.md)。
-
----
-
-## 文档导航
-
-| 文档 | 说明 |
-|---|---|
-| [docs/RESEARCH_REPORT.md](docs/RESEARCH_REPORT.md) | 2026 Computer Use 生态调研、Codex 底层拆解、11 系统对比与实测分析（中文） |
-| [docs/COMPARISON.md](docs/COMPARISON.md) | 11-System Comparative Matrix & Reproducible Benchmarks (English) |
-| [docs/PROJECT_INDEX.md](docs/PROJECT_INDEX.md) | 项目模块化分层索引、依赖 DAG 与代码清单 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System Architecture, Protocols & Security Boundaries (English) |
-| [docs/INSTALLATION.md](docs/INSTALLATION.md) | Multi-Client Installation, TCC Permissions & Chrome Pairing Guide |
-| [docs/ANTIGRAVITY_SURFACES.md](docs/ANTIGRAVITY_SURFACES.md) | AntiGravity App 2.0 / CLI (`agy`) / IDE / Python SDK 兼容与多端共存指南 |
-| [docs/EXAMPLES.md](docs/EXAMPLES.md) | Complete `cua_exec` REPL Cookbook |
-| [CHANGELOG.md](CHANGELOG.md) | 版本变更日志 (`v0.1.0` -> `v0.8.0`) |
-
----
-
-## 路线图
-
-- [x] **v0.1.0**：Swift 6 原生桥接、持久 JS REPL、增量 AX Diff、Chrome MV3 扩展、AntiGravity 插件与 `Stop` Hook
-- [x] **v0.2.0**：独立签名 `AGY Computer Use.app`、AX 窗口标题回填、悬浮 HUD + `Esc` 急停、Chrome Locator/弹窗/SoM、Native Messaging 免复制配对、真实 Chrome 158 E2E
-- [x] **v0.3.0**：macOS 菜单栏控制、`postToPid` 后台按键、Chrome 文件上传/脱敏网络监控/iframe/拖拽/元素截图、可复现 Benchmark、多语言文档与完整开源工程化
-- [x] **v0.4.0**：AntiGravity App / CLI / IDE / SDK 四端对齐、Primary/Peer 18792 多路复用故障转移、`sockets/mcp-<pid>.sock` 隔离与 `cua_exec` 预加载
-- [x] **v0.5.0**：模块化分层与桶式索引、单次 Mach IPC 批量 AX（提速 3.67x）、自适应 DOM 静默与 `MutationObserver` `waitFor`（5 步 REPL 提速 2.07x）
-- [x] **v0.6.0**：本地 Apple Vision OCR (`ocr` / `clickText`)、多显示器 (`listDisplays`)、窗口调控、人机鼠标抢占保护 + Click Ripple、敏感应用政策、200 条操作审计日志、`tab.extract()` / `selectOption()` / `webmcp()`、失效引用自愈与交互式 Control Deck MCP App (`ui://agy-cua/control-deck.html`)
-- [x] **v0.7.0**：隐藏网页/OCR 间接提示注入防护、域名读写策略、LoopGuard 死循环熔断、离线 HTML 轨迹回放 (`trace.exportHtml`)、`interactiveOnly` 树压缩（-98.3%）、网页遮挡探测、语义 `tab.find()`、`tab.setViewport()`、`restoreCursor` 光标恢复、安静后台建页、macOS 失效引用自愈与 Control Deck 安全驾驶舱升级
-- [x] **v0.8.0**：Codex `26.1120` 深度对齐与架构重构 — 内置 `help(topic)`/`docs` 与 4 级确认规范、`tab.ax.write()` 自动回显与 `get`/`paste`/`selectText`/长按 `duration`、回合级标签自动清理（`markDeliverable`/`markHandoff`/`nameSession`）、扩展 50s 心跳重连与无 `innerHTML` 弹窗、`desktop.getState()`/`getApp()`、`BridgeTransport`/`tab-ax`/`tab-media` 模块拆分及统一 `agy-cua` CLI
 
 ---
 

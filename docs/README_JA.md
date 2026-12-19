@@ -1,18 +1,47 @@
 # agy-computer-use
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](../LICENSE)
-[![Platform: macOS arm64](https://img.shields.io/badge/macOS-14.0%2B%20(arm64)-000000.svg)](../native/macos-bridge/Package.swift)
-[![Swift 6](https://img.shields.io/badge/Swift-6-F05138.svg)](../native/macos-bridge/Package.swift)
-[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](../package.json)
-[![Tests: 30 passed](https://img.shields.io/badge/tests-30%20passed-brightgreen.svg)](../tests/)
+[简体中文](../README.md) · [繁體中文](README_ZH-TW.md) · [English](README_EN.md) · 日本語 · [Русский](README_RU.md)
 
-言語：[`简体中文`](../README.md) · [`English`](README_EN.md) · [`繁體中文`](README_ZH-TW.md)
+[![CI](https://github.com/Boulea7/agy-computer-use/actions/workflows/ci.yml/badge.svg)](../.github/workflows/ci.yml) · [MIT](../LICENSE) · [macOS 14+](../native/macos-bridge/Package.swift) · [Node.js 20+](../package.json)
 
-> クリーンルームで実装されたオープンソースの **macOS ネイティブデスクトップ + 実 Chrome ブラウザ Computer Use ランタイム** ＆ **Google AntiGravity 最適化プラグイン**。
->
-> Codex 最新仕様準拠の **永続 JS REPL（自動出力 `tab.ax.write()`、ターン単位タブ自動整理、`nameSession`、4 段階確認ポリシー、`help(topic)`）**、**Swift 6 + Apple Vision OCR**、**インジェクション/ドメイン/無限ループ防御**、**オフライン HTML トレース再生**、統合 CLI **`agy-cua`**、および **Control Deck MCP App** をわずか **4 つのモデルツール** に統合しました。
+macOS のウインドウと Chrome のページを同じ MCP セッションで操作できます。まずアクセシビリティツリー（AX）でボタンなどを探し、独自に描画された文字は Apple Vision OCR で読み取ります。JavaScript の変数は次の呼び出しでも使えるので、ウインドウやタブを毎回探し直す必要はありません。
 
----
+## ビルドと接続
+
+macOS 14 以降、Xcode Command Line Tools、Swift 5.10 以降、Node.js 20 以降、npm が必要です。デスクトップだけを操作する場合は Chrome を省略できます。全テストを実行する場合（`npm run test:ts`）は Google Chrome を `/Applications` にインストールしてください。
+
+```bash
+git clone https://github.com/Boulea7/agy-computer-use.git
+cd agy-computer-use
+npm ci
+npm run build
+```
+
+> [`45b91c8` のビルド](https://github.com/Boulea7/agy-computer-use/actions/runs/46279116100/job/141397026137)は Swift ブリッジのエントリーポイントで `@main` が競合したため失敗しました。ビルドの成功を確認してからクライアントを接続してください。配布ファイルに手順書がない場合は[オンライン版](https://github.com/Boulea7/agy-computer-use/tree/main/docs)をご覧ください。
+
+1. **クライアントを選びます。** AntiGravity では `npm run install:agy` でプラグインを `~/.gemini/config/plugins/agy-computer-use/` にインストールします。ほかの MCP クライアントでは、`dist/index.js` の絶対パスを引数に指定して stdio で `node` を起動します。ビルド先のディレクトリはそのまま残してください。
+2. **必要な権限を設定します。** 「システム設定」→「プライバシーとセキュリティ」で、macOS が示すアプリに「アクセシビリティ」を許可します。スクリーンショット、拡大表示、デスクトップの OCR には画面収録の許可も必要です。
+3. **Chrome を使う場合** は MCP サーバーを起動し、`chrome://extensions` でデベロッパー モードを有効にします。[AGY Chrome Bridge](../packages/chrome-extension/) をパッケージ化されていない拡張機能として読み込み、次のコマンドに拡張機能の ID を指定して実行します。ポップアップで **Auto-Pair** を押し、**Connected** と表示されることを確認します。
+
+```bash
+npm run pair:chrome -- --extension-id YOUR_EXTENSION_ID
+```
+
+## 動作確認
+
+`npm run doctor` を実行し、`swiftBinary.ok` と `replSelfTest.ok` が両方とも `true` になることを確認します。`macosPermissions.axTrusted` が `false` の場合はアクセシビリティの設定を確認してください。`antigravityPlugin.installed` は AntiGravity にグローバルインストールした場合のみ確認します。
+
+クライアントで `cua_status` を呼び出し、次のコードを `cua_exec` の `code` に渡します。ページを開かずにウインドウ数とブラウザーの接続状態を確認できます。
+
+```js
+emitText({ windows: (await desktop.listWindows()).length, backend: (await chrome.status()).backend })
+```
+
+`backend` は拡張機能を使う場合は `extension`、直接接続の場合は `cdp`、未接続の場合は `disconnected` になります。
+
+`cua_reset` で変数と差分キャッシュを消去できます。`cua_end_turn` を呼ぶ前に、残すタブには `tab.markDeliverable()`、人が操作を引き継ぐタブには `tab.markHandoff()` を使います。既定ではエージェントが作成した未指定の一時タブが閉じます。信頼できるクライアントだけを接続し、操作記録の共有前に個人情報が含まれていないか確認してください。
+
+[設定とトラブル対処](INSTALLATION.md) · [使用例](EXAMPLES.md) · [設計](ARCHITECTURE.md) · [クライアント連携](ANTIGRAVITY_SURFACES.md) · [モジュール一覧](PROJECT_INDEX.md) · [性能比較](COMPARISON.md) · [調査報告](RESEARCH_REPORT.md) · [変更履歴](../CHANGELOG.md) · [貢献ガイド](CONTRIBUTING_EN.md) · [セキュリティ](../SECURITY.md) · [プライバシー](../PRIVACY.md) · [作者](../AUTHORS.md)
 
 ## 実測ベンチマーク（`npm run bench`）
 
@@ -33,30 +62,8 @@
 | **Chrome 158 `tab.extract()` 構造化抽出** | **0.9 ms** | 1 テーブル × 40 行 | 見出し・表・フォーム・リンクを JSON 抽出 |
 | **5 ステップ一括 `cua_exec` REPL 実行** | **64.3 ms** | 1 MCP 呼び出し | 適応的 DOM 待機＋`MutationObserver`（**2.22 倍高速化**） |
 
----
-
 ## 主な機能
 
 - **macOS ネイティブデスクトップ制御（`desktop.*` -> `MacOSBridgeTransport` -> `AGY Computer Use.app`）**：署名済み独立 TCC バンドル、`desktop.getState()` / `getApp()`、`interactiveOnly` ＆ `disableDiffing`、`desktop.click` 失効参照自己修復、マルチディスプレイ管理、Apple Vision OCR（`ocr` / `clickText`）、メニューバー操作、UTF-16 入力、`postToPid` バックグラウンドキー送信、`restoreCursor` カーソル復元、220ms クリックリップル、人間操作検知（`USER_INTERRUPTED`）、機密アプリブロック、フローティング HUD ＆ `Esc` 緊急停止。
 - **実 Chrome 制御（`chrome.*` -> `tab-ax` / `tab-media` / `tab-session` / `locators`）**：MV3 拡張機能（`127.0.0.1:18792` トークン認証 + Native Messaging 自動ペアリング + 50 秒心拍タイムアウト再接続 + `nameSession` グループ命名 + `{ active: false }` バックグラウンドタブ + `innerHTML` 不使用ポップアップ）＋ Direct CDP フォールバック；ターン単位のタブ自動整理（`markDeliverable()` / `markHandoff()` / `requestUserTakeover()`）；自動出力 `tab.ax.write()`、サイレント `get()`、`paste()`、`selectText()`、長押し `duration`、Playwright ロケーター拡充と 4 象限被覆検知、`tab.find()`、`tab.setViewport()`、`url()`/`title()`/`waitForURL()`/`waitForLoadState()`、`extract()`、`webmcp()`、`clipboard`、`setInputFiles()`、`network()`、`frames()`、JS ダイアログ、Web SoM ＆ `zoom`。
-- **防御・トレース再生・統合 CLI ＆ Control Deck（App 2.0 + CLI `agy` + IDE + SDK）**：組み込み `help(topic)` / `docs.list()`（4 段階確認ポリシー収録）、`agy plugin validate --strict` ゼロ警告準拠、インジェクション検知・`LoopGuard` 遮断、`trace.exportHtml()` オフライン HTML 再生、統合 CLI `agy-cua`（`status`、`doctor`、`policy --init`、`traces`）、対話型 **Control Deck MCP App**（詳細：[ANTIGRAVITY_SURFACES.md](ANTIGRAVITY_SURFACES.md)）。
-
----
-
-## クイックスタート
-
-```bash
-git clone https://github.com/Boulea7/agy-computer-use.git
-cd agy-computer-use
-npm install
-npm run build
-npm run test:ts
-npm run install:agy
-npm run cli -- status
-```
-
-詳細なセットアップ手順とサンプル集は [INSTALLATION.md](INSTALLATION.md) と [EXAMPLES.md](EXAMPLES.md) をご覧ください。
-
-## ライセンス
-
-[MIT License](../LICENSE) の下で公開されています。
+- **防御・トレース再生・統合 CLI ＆ Control Deck（App 2.0 + CLI `agy` + IDE + SDK）**：組み込み `help(topic)` / `docs.list()`（4 段階確認ポリシー収録）、インジェクション検知・`LoopGuard` 遮断、`trace.exportHtml()` オフライン HTML 再生、統合 CLI `agy-cua`（`status`、`doctor`、`policy --init`、`traces`）、対話型 **Control Deck MCP App**（詳細：[ANTIGRAVITY_SURFACES.md](ANTIGRAVITY_SURFACES.md)）。
