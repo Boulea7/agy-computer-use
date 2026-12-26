@@ -17,7 +17,7 @@ npm ci
 npm run build
 ```
 
-> [The build for `45b91c8`](https://github.com/Boulea7/agy-computer-use/actions/runs/46279116100/job/141397026137) failed on an `@main` conflict in the native Swift bridge. Check that the build succeeds before connecting a client. If your archive omits the guides, use the [online documentation](https://github.com/Boulea7/agy-computer-use/tree/main/docs).
+Before connecting a client, check that the build produced both `dist/index.js` and `dist/app/AGY Computer Use.app`.
 
 1. **Choose a client.** For AntiGravity, run `npm run install:agy` to install the plugin in `~/.gemini/config/plugins/agy-computer-use/`. In other MCP clients, start `node` over stdio with the absolute path to `dist/index.js` as its argument. Keep the build directory in place.
 2. **Grant permissions as needed.** In System Settings → Privacy & Security, grant Accessibility to the app identified by macOS. Screenshots, zoom and desktop OCR also require Screen Recording.

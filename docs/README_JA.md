@@ -17,7 +17,7 @@ npm ci
 npm run build
 ```
 
-> [`45b91c8` のビルド](https://github.com/Boulea7/agy-computer-use/actions/runs/46279116100/job/141397026137)は Swift ブリッジのエントリーポイントで `@main` が競合したため失敗しました。ビルドの成功を確認してからクライアントを接続してください。配布ファイルに手順書がない場合は[オンライン版](https://github.com/Boulea7/agy-computer-use/tree/main/docs)をご覧ください。
+クライアントを接続する前に、ビルドで `dist/index.js` と `dist/app/AGY Computer Use.app` が生成されたことを確認してください。
 
 1. **クライアントを選びます。** AntiGravity では `npm run install:agy` でプラグインを `~/.gemini/config/plugins/agy-computer-use/` にインストールします。ほかの MCP クライアントでは、`dist/index.js` の絶対パスを引数に指定して stdio で `node` を起動します。ビルド先のディレクトリはそのまま残してください。
 2. **必要な権限を設定します。** 「システム設定」→「プライバシーとセキュリティ」で、macOS が示すアプリに「アクセシビリティ」を許可します。スクリーンショット、拡大表示、デスクトップの OCR には画面収録の許可も必要です。

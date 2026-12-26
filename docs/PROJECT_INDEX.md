@@ -78,7 +78,7 @@ Internal callers import cleanly from each layer's barrel (`src/core/index.ts`, `
 ### Native macOS Swift 6 Bridge (`native/macos-bridge/Sources/AgyMacOSBridge/`)
 | File | Responsibility |
 |---|---|
-| `main.swift` | Synchronous `@main` entrypoint pumping `RunLoop.main` for HUD while reading NDJSON stdin on a worker thread |
+| `AgyMacOSBridgeCLI.swift` | Synchronous `@main` entrypoint pumping `RunLoop.main` for HUD while reading NDJSON stdin on a worker thread |
 | `Models.swift` | Shared `Codable` IPC envelopes, display/window/AX/OCR structs, `AnyCodable` |
 | `Permissions.swift` | Non-prompting `AXIsProcessTrusted` & `CGPreflightScreenCaptureAccess` diagnostics |
 | `WindowManager.swift` | `NSWorkspace` + `NSScreen` multi-display inventory (`listDisplays`), `setWindowFrame`, `minimizeWindow`, parallel AX title enrichment |

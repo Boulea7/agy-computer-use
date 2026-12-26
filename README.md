@@ -17,7 +17,7 @@ npm ci
 npm run build
 ```
 
-> [提交 `45b91c8` 的构建记录](https://github.com/Boulea7/agy-computer-use/actions/runs/46279116100/job/141397026137)显示，Swift 编译器在原生桥接程序入口报出 `@main` 冲突。请确认构建成功后再接入客户端。发行包未包含文档时，可阅读[在线文档](https://github.com/Boulea7/agy-computer-use/tree/main/docs)。
+接入客户端前，请确认构建已生成 `dist/index.js` 和 `dist/app/AGY Computer Use.app`。
 
 1. **选择客户端**。AntiGravity 用户运行 `npm run install:agy`，插件会写入 `~/.gemini/config/plugins/agy-computer-use/`。其他 MCP 客户端以 stdio 启动 `node`，参数为仓库中 `dist/index.js` 的绝对路径。保留构建目录。
 2. **按需授权**。在系统设置的「隐私与安全性」中，按提示为对应应用开启辅助功能。截图、缩放和 OCR 还需要录屏权限。

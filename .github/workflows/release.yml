@@ -30,7 +30,9 @@ jobs:
         run: |
           mkdir -p release-artifacts
           tar -czf release-artifacts/agy-computer-use-macos-arm64.tar.gz \
-            package.json README.md LICENSE CHANGELOG.md dist antigravity-plugin scripts
+            package.json README.md LICENSE CHANGELOG.md docs dist antigravity-plugin scripts \
+            AUTHORS.md CONTRIBUTING.md CODE_OF_CONDUCT.md PRIVACY.md SECURITY.md \
+            .github/workflows/ci.yml native/macos-bridge/Package.swift packages/chrome-extension
           (cd packages/chrome-extension && zip -r ../../release-artifacts/agy-chrome-extension.zip .)
           (cd release-artifacts && shasum -a 256 * > SHA256SUMS.txt)
 

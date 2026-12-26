@@ -17,7 +17,7 @@ npm ci
 npm run build
 ```
 
-> [提交 `45b91c8` 的建置記錄](https://github.com/Boulea7/agy-computer-use/actions/runs/46279116100/job/141397026137)顯示，Swift 編譯器在原生橋接程式的進入點回報 `@main` 衝突。請先確認建置成功，再連接用戶端。若發行包未附文件，可參閱[線上文件](https://github.com/Boulea7/agy-computer-use/tree/main/docs)。
+連接用戶端前，請確認建置已產生 `dist/index.js` 和 `dist/app/AGY Computer Use.app`。
 
 1. **選擇用戶端**。AntiGravity 使用者執行 `npm run install:agy`，外掛會安裝到 `~/.gemini/config/plugins/agy-computer-use/`。其他 MCP 用戶端透過 stdio 啟動 `node`，引數為專案中 `dist/index.js` 的絕對路徑。請保留建置目錄。
 2. **設定權限**。在系統設定的「隱私權與安全性」中，依提示為對應的 App 開啟「輔助使用」。擷取畫面、局部放大及 OCR 也需要螢幕錄製權限。
